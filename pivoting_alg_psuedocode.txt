@@ -1,0 +1,61 @@
+Pivoting Algorithm:
+
+let n be the number of rows in our matrix
+let r be the current step of the GJE algorithm
+let A be the matrix after step (r-1)
+let k be the rank of the matrix responsible for performing step r
+let i be the first row that each rank is responsible for
+let x be the number of rows that each rank is responsible for
+
+
+let arr be an array of length x
+let arr_out be an array of length n
+
+for (j = i; j < i + x; j++):
+    if (j < r):
+        arr[j - i] = 0;
+    else:
+        arr[j - i] = A[j][r] // Item at row j, column r, i.e. pivot candidates
+    
+// Gathering All the Pivots
+MPI_Gather(input: arr, output:arr_out, dest: k) 
+
+best_pivot = -1
+in_mem_swap = false
+
+rows_to_swap = [-1, -1]
+
+// Rank k determines what the best pivot is
+if (rank == k):
+    best_pivot = argmax(|arr_out|)
+    if (best_pivot >= i && best_pivot < i + x):
+        swap(&r, &best_pivot)
+        rows_to_swap = [-1, -1]
+    else:
+        rows_to_swap = [r, best_pivot]
+
+
+// Broadcast the rows being swapped
+MPI_bcast(data: rows_to_swap, src: k)
+
+if (rows_to_swap == [-1, -1])
+    return;
+    
+best_pivot = rows_to_swap[1]
+
+requests = [MPI_REQUEST_NULL * 2]
+statuses = [MPI_STATUS_NULL * 2]
+
+// Rank K needs to send its row
+if (rank == k):
+    owner_of_best_pivot = best_pivot / x 
+    MPI_Isend(src: A[r], dest: owner_of_best_pivot)
+    MPI_Irecv(dest: A[r], src: owner_of_best_pivot)
+
+// The rank that owns the best pivot also needs to send its row
+if (best_pivot >= i && best_pivot < i + x ):
+    MPI_Isend(src: A[best_pivot], dest: k)
+    MPI_Irecv(dest: A[best_pivot], src: k)
+
+MPI_Waitall(requests, statuses)
+return;    
