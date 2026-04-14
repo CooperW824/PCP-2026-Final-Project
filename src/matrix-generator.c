@@ -16,6 +16,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#define MAX_RANDOM_VALUE 10000.0
+#define MIN_RANDOM_VALUE -10000.0
+
 int main(int argc, char **argv) {
   if (argc < 3) {
     fprintf(stderr,
@@ -46,7 +49,7 @@ int main(int argc, char **argv) {
     for (int j = 0; j < num_rows; j++) {
       int value = rand();
       double normalized_value = (double)value / RAND_MAX;
-      double matrix_value = normalized_value * 100.0f;
+      double matrix_value = MIN_RANDOM_VALUE + normalized_value * (MAX_RANDOM_VALUE - MIN_RANDOM_VALUE);
       matrix[i * num_rows + j] = matrix_value;
     }
   }
