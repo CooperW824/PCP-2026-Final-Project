@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
   }
 
   char *filepath = argv[1];
-  int num_rows = atoi(argv[2]);
+  int num_rows = 1 << atoi(argv[2]); // 2^n rows and columns
   int fd = open(filepath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd == -1) {
     fprintf(stderr, "Error opening file: %s\n", filepath);
