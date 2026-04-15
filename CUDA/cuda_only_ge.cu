@@ -11,6 +11,7 @@
 typedef uint64_t ticks;
 
 #define TICKS_PER_SECOND 250000000.0
+#define DEBUG
 
 static __inline__ ticks getticks(void) {
   unsigned int tbl, tbu0, tbu1;
@@ -24,7 +25,6 @@ static __inline__ ticks getticks(void) {
   return (((unsigned long long)tbu0) << 32) | tbl;
 }
 
-// HELPER FUNCTION
 void print_matrix(double* A, int n) {
   for (int i = 0; i < n; i++) {
     for (int j = 0; j < n; j++) {
@@ -104,7 +104,9 @@ int main(int argc, char* argv[]) {
 
   cudaMemPrefetchAsync(matrix, n*n*sizeof(double), 0, 0);
 
+  #ifdef DEBUG
   print_matrix(matrix, n);
+  #endif
   ticks start = getticks();
 
   for (int i = 0; i < n; i++) {
@@ -118,7 +120,9 @@ int main(int argc, char* argv[]) {
 	    }
 	  }
 
+    #ifdef DEBUG
     printf("Max row %d Max pivot %lf\n", max_row, max_pivot);
+    #endif
 
 	  // TODO is a memcpy or smth faster?
 	  // swap elements in rows
@@ -128,8 +132,10 @@ int main(int argc, char* argv[]) {
     	matrix[max_row*n + j] = temp;
 		}
 
+    #ifdef DEBUG
     printf("Swapped\n");
     print_matrix(matrix, n);
+    #endif
 
     numBlocks = (i < n - 1) ? (n - i - 1) : 1;
 
@@ -138,15 +144,19 @@ int main(int argc, char* argv[]) {
     normalize<<<numBlocks, threadsPerBlock>>>(matrix, i, n, pivot);
   	cudaDeviceSynchronize();
 
+    #ifdef DEBUG
     printf("Normalized\n");
     print_matrix(matrix, n);
+    #endif
 
   	// elimination step
   	elimination<<<numBlocks, threadsPerBlock>>>(matrix, n, i);
 	  cudaDeviceSynchronize();
-
+    
+    #ifdef DEBUG
     printf("Eliminated\n");
     print_matrix(matrix, n);
+    #endif
 	}
 
   ticks finish = getticks();
