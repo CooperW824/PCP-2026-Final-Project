@@ -1,5 +1,5 @@
 /**
- * @file mpi-gaussian-elim-serial-io.c
+ * @file MPI-Serial-IO/main.c
  * @author Cooper Werner & Xenia Khusid (wernec6, khusix)@rpi.edu
  * @brief Performs Gaussian elimination on a square matrix read from a file,
  * using MPI for parallelization. The matrix is distributed across processes,

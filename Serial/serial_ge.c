@@ -1,10 +1,15 @@
+#include <fcntl.h>
+#include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <math.h>
 #include <unistd.h>
-#include <fcntl.h>
 
 typedef uint64_t ticks;
+
+// #define POWER9
+
+#ifdef POWER9
 
 #define TICKS_PER_SECOND 250000000.0
 
@@ -12,15 +17,23 @@ static __inline__ ticks getticks(void) {
   unsigned int tbl, tbu0, tbu1;
 
   do {
-    __asm__ __volatile__ ("mftbu %0" : "=r"(tbu0));
-    __asm__ __volatile__ ("mftb %0" : "=r"(tbl));
-    __asm__ __volatile__ ("mftbu %0" : "=r"(tbu1));
+    __asm__ __volatile__("mftbu %0" : "=r"(tbu0));
+    __asm__ __volatile__("mftb %0" : "=r"(tbl));
+    __asm__ __volatile__("mftbu %0" : "=r"(tbu1));
   } while (tbu0 != tbu1);
 
   return (((unsigned long long)tbu0) << 32) | tbl;
 }
 
-void print_matrix(double** A, int n) {
+#else
+
+#define TICKS_PER_SECOND 1
+
+static __inline__ ticks getticks(void) { return 0; }
+
+#endif
+
+void print_matrix(double **A, int n) {
   for (int i = 0; i < n; i++) {
     for (int j = 0; j < n; j++) {
       printf("%8.3f ", A[i][j]);
@@ -30,14 +43,14 @@ void print_matrix(double** A, int n) {
   printf("\n");
 }
 
-double** read_file(char* file, int n) {
+double **read_file(char *file, int n) {
   int fd = open(file, O_RDONLY);
   if (fd == -1) {
     perror("Error opening file");
     return NULL;
   }
 
-  double* buffer = malloc(n * n * sizeof(double));
+  double *buffer = malloc(n * n * sizeof(double));
   if (!buffer) {
     perror("malloc failed");
     close(fd);
@@ -48,7 +61,7 @@ double** read_file(char* file, int n) {
   ssize_t total = 0;
 
   while (total < expected) {
-    ssize_t r = read(fd, ((char*)buffer) + total, expected - total);
+    ssize_t r = read(fd, ((char *)buffer) + total, expected - total);
     if (r <= 0) {
       perror("read failed");
       free(buffer);
@@ -60,7 +73,7 @@ double** read_file(char* file, int n) {
 
   close(fd);
 
-  double** matrix = calloc(n, sizeof(double*));
+  double **matrix = calloc(n, sizeof(double *));
   for (int i = 0; i < n; i++) {
     matrix[i] = calloc(n, sizeof(double));
     for (int j = 0; j < n; j++) {
@@ -72,25 +85,25 @@ double** read_file(char* file, int n) {
   return matrix;
 }
 
-
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
   if (argc != 3) {
     printf("Incorrect number of input parameters");
     return 0;
   }
 
   int n = atoi(argv[1]);
-  char* filename = argv[2];
+	n = 1 << n;
+  char *filename = argv[2];
   double **matrix = read_file(filename, n);
 
   print_matrix(matrix, n);
-  //ticks start = getticks();
+  // ticks start = getticks();
 
   for (int i = 0; i < n; i++) {
     // max pivot
     int max_row = i;
     double max_pivot = fabs(matrix[i][i]);
-    for (int j = i+1; j < n; j++) {
+    for (int j = i + 1; j < n; j++) {
       if (fabs(matrix[j][i]) > max_pivot) {
         max_pivot = fabs(matrix[j][i]);
         max_row = j;
@@ -101,7 +114,7 @@ int main(int argc, char** argv) {
 
     // swap rows
     if (max_row != i) {
-      double* temp = matrix[i];
+      double *temp = matrix[i];
       matrix[i] = matrix[max_row];
       matrix[max_row] = temp;
     }
@@ -119,12 +132,13 @@ int main(int argc, char** argv) {
     print_matrix(matrix, n);
 
     // elimination step
-    for (int j = i+1; j < n; j++) {
+    for (int j = i + 1; j < n; j++) {
       double factor = matrix[j][i];
       for (int k = i; k < n; k++) {
         printf("before %f \n", matrix[j][k]);
         matrix[j][k] -= factor * matrix[i][k];
-        printf("after %f (with %f and pivot %f)\n", matrix[j][k], matrix[j][i], matrix[i][k]);
+        printf("after %f (with %f and pivot %f)\n", matrix[j][k], matrix[j][i],
+               matrix[i][k]);
       }
     }
 
@@ -132,10 +146,11 @@ int main(int argc, char** argv) {
     print_matrix(matrix, n);
   }
 
-  //ticks finish = getticks();
-  //printf("Total time for Serial Gaussian Elimination is %lf seconds\n", (double)(finish - start) / TICKS_PER_SECOND);
+  // ticks finish = getticks();
+  // printf("Total time for Serial Gaussian Elimination is %lf seconds\n",
+  // (double)(finish - start) / TICKS_PER_SECOND);
   print_matrix(matrix, n);
-  
+
   for (int i = 0; i < n; i++) {
     free(matrix[i]);
   }

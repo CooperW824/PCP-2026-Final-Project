@@ -1,5 +1,5 @@
 /**
- * @file mpi-gaussian-elim-serial-io.c
+ * @file MPI-Parallel-IO/main.c
  * @author Cooper Werner & Xenia Khusid (wernec6, khusix)@rpi.edu
  * @brief Performs Gaussian elimination on a square matrix read from a file,
  * using MPI for parallelization. The matrix is distributed across processes,
@@ -140,39 +140,22 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
-  // Rank 0 reads the full matrix from the file and scatters it to all processes
-  double *full_matrix = NULL;
-  if (rank == 0) {
-    full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
-    if (full_matrix == NULL) {
-      fprintf(stderr, "Memory allocation failed\n");
-      free(submatrix);
-      MPI_Finalize();
-      return EXIT_FAILURE;
-    }
+  // Each Rank reads its own submatrix using MPI_File_read_at
+  MPI_File input_matrix_file = MPI_FILE_NULL;
+  MPI_File_open(MPI_COMM_WORLD, input_file, MPI_MODE_RDONLY, MPI_INFO_NULL,
+                &input_matrix_file);
 
-    FILE *file = fopen(input_file, "rb");
-    if (file == NULL) {
-      fprintf(stderr, "Error opening file: %s\n", input_file);
-      free(full_matrix);
-      free(submatrix);
-      MPI_Finalize();
-      return EXIT_FAILURE;
-    }
-    fread(full_matrix, sizeof(double), matrix_size * matrix_size, file);
-    fclose(file);
-  }
+  MPI_File_read_at(input_matrix_file,
+                   rank * number_of_rows_responsible_for * matrix_size,
+                   submatrix, number_of_rows_responsible_for * matrix_size,
+                   MPI_DOUBLE, MPI_STATUS_IGNORE);
 
-  // Scatter the full matrix to all processes
-  MPI_Scatter(full_matrix, number_of_rows_responsible_for * matrix_size,
-              MPI_DOUBLE, submatrix,
-              number_of_rows_responsible_for * matrix_size, MPI_DOUBLE, 0,
-              MPI_COMM_WORLD);
+  MPI_File_close(&input_matrix_file);
 
   matrix_read_end = getticks();
 
   if (rank == 0) {
-    printf("Read & Distribute %d x %d Matrix across %d processes: %lf(s) \n",
+    printf("Read %d x %d Matrix in parallel using %d processes: %lf(s) \n",
            matrix_size, matrix_size, world_comm_size,
            ((double)(matrix_read_end - matrix_read_start) / TICKS_PER_SECOND));
   }
@@ -193,29 +176,23 @@ int main(int argc, char **argv) {
 
   matrix_write_start = getticks();
 
-  MPI_Gather(submatrix, number_of_rows_responsible_for * matrix_size,
-             MPI_DOUBLE, full_matrix,
-             number_of_rows_responsible_for * matrix_size, MPI_DOUBLE, 0,
-             MPI_COMM_WORLD);
+  MPI_File output_matrix_file = MPI_FILE_NULL;
 
-  if (rank == 0) {
-    FILE *file = fopen(output_file, "wb");
-    if (file == NULL) {
-      fprintf(stderr, "Error opening file: %s\n", output_file);
-      free(full_matrix);
-      free(submatrix);
-      MPI_Finalize();
-      return EXIT_FAILURE;
-    }
-    fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
-    fclose(file);
-  }
+  MPI_File_open(MPI_COMM_WORLD, output_file, MPI_MODE_CREATE | MPI_MODE_WRONLY,
+                MPI_INFO_NULL, &output_matrix_file);
+
+  MPI_File_write_at(output_matrix_file,
+                    rank * number_of_rows_responsible_for * matrix_size,
+                    submatrix, number_of_rows_responsible_for * matrix_size,
+                    MPI_DOUBLE, MPI_STATUS_IGNORE);
+
+	MPI_File_close(&output_matrix_file);
 
   matrix_write_end = getticks();
 
   if (rank == 0) {
     printf(
-        "Gather & Write %d x %d Matrix from %d processes: %lf(s) \n",
+        "Parallel Write %d x %d Matrix across %d processes: %lf(s) \n",
         matrix_size, matrix_size, world_comm_size,
         ((double)(matrix_write_end - matrix_write_start) / TICKS_PER_SECOND));
   }
@@ -224,7 +201,6 @@ int main(int argc, char **argv) {
   // one that allocated memory for full_matrix, but it's safe to free a null
   // pointer, so we can just free it on all ranks without needing an if
   // statement
-  free(full_matrix);
   free(submatrix);
   MPI_Finalize();
   return EXIT_SUCCESS;
