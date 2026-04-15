@@ -21,6 +21,9 @@
 
 typedef uint64_t ticks;
 
+#define DEBUG
+
+#ifdef POWER9
 // POWER9 specific timing function and macros for performance measurement
 #define TICKS_PER_SECOND 250000000.0
 
@@ -36,6 +39,10 @@ static __inline__ ticks getticks(void) {
 
   return (((unsigned long long)tbu0) << 32) | tbl;
 }
+#else
+#define TICKS_PER_SECOND 1
+ticks getticks(void) { return 0; }
+#endif
 
 /**
  * @brief Swaps the contents of two memory blocks.
@@ -385,14 +392,6 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
     int pivot_owner_rank = iter / number_of_rows_responsible_for;
     int local_pivot_row_index = iter % number_of_rows_responsible_for;
     if (rank == pivot_owner_rank) {
-      for (int j = 0; j < matrix_size; j++) {
-        // Normalize the pivot row by dividing by the pivot element
-        submatrix[local_pivot_row_index * matrix_size + j] =
-            submatrix[local_pivot_row_index * matrix_size + j] /
-            submatrix[local_pivot_row_index * matrix_size + iter];
-      }
-
-      // Copy the normalized pivot row into the pivot_row buffer for sending
       memcpy(pivot_row, &submatrix[local_pivot_row_index * matrix_size],
              matrix_size * sizeof(double));
     }
@@ -404,13 +403,32 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
     // Perform elimination on the submatrix
     for (int i = 0; i < number_of_rows_responsible_for; i++) {
       int global_row_index = rank_starting_row + i;
+      double pivot_denominator = pivot_row[iter];
       if (global_row_index > iter) {
         double factor = submatrix[i * matrix_size + iter];
         for (int j = iter; j < matrix_size; j++) {
-          submatrix[i * matrix_size + j] -= factor * pivot_row[j];
+          submatrix[i * matrix_size + j] -=
+              factor * (pivot_row[j] / pivot_denominator);
         }
       }
     }
+
+#ifdef DEBUG
+    double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
+    MPI_Gather(submatrix, number_of_rows_responsible_for * matrix_size,
+               MPI_DOUBLE, full_matrix,
+               number_of_rows_responsible_for * matrix_size, MPI_DOUBLE, 0,
+               MPI_COMM_WORLD);
+
+    char output_file[255];
+    sprintf(output_file, "matrix_step_%d.mat", iter + 1);
+
+    if (rank == 0) {
+      FILE *file = fopen(output_file, "wb");
+      fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
+      fclose(file);
+    }
+#endif
   }
 
   free(pivot_row);
