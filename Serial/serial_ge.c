@@ -7,9 +7,14 @@
 #include <unistd.h>
 
 typedef uint64_t ticks;
-bool DEBUG = false;
 
-// #define POWER9
+#ifdef DEBUG
+#define DEBUG(statement) statement
+#else
+#define DEBUG(statement)
+#endif
+
+#define POWER9
 
 #ifdef POWER9
 
@@ -115,13 +120,23 @@ int main(int argc, char **argv) {
   n = 1 << n;
   char *input_filename = argv[2];
   char *output_filename = argv[3];
+
+  ticks read_start, read_end;
+
+  read_start = getticks();
+
   double **matrix = read_file(input_filename, n);
 
-  if (DEBUG) {
-    print_matrix(matrix, n);
-  }
+  read_end = getticks();
 
-  // ticks start = getticks();
+  printf("Read on %d x %d Matrix: %lf (s)\n", n, n,
+         ((double)(read_end - read_start) / TICKS_PER_SECOND));
+
+  DEBUG(print_matrix(matrix, n);)
+
+  ticks compute_start, compute_end;
+
+  compute_start = getticks();
 
   for (int i = 0; i < n; i++) {
     // max pivot
@@ -134,9 +149,7 @@ int main(int argc, char **argv) {
       }
     }
 
-    if (DEBUG) {
-      printf("Max row %d Max pivot %f\n", max_row, max_pivot);
-    }
+    DEBUG(printf("Max row %d Max pivot %f\n", max_row, max_pivot);)
 
     // swap rows
     if (max_row != i) {
@@ -145,44 +158,50 @@ int main(int argc, char **argv) {
       matrix[max_row] = temp;
     }
 
-    if (DEBUG) {
+    DEBUG({
       printf("Swapped\n");
       print_matrix(matrix, n);
-    }
+    })
 
     // normalize
     double pivot = matrix[i][i];
 
-    if (DEBUG) {
+    DEBUG({
       printf("Normalized\n");
       print_matrix(matrix, n);
-    }
+    })
 
     // elimination step
     for (int j = i + 1; j < n; j++) {
       double factor = matrix[j][i];
       for (int k = i; k < n; k++) {
-        // printf("before %f \n", matrix[j][k]);
         matrix[j][k] -= factor * (matrix[i][k] / pivot);
-        // printf("after %f (with %f and pivot %f)\n", matrix[j][k],
-        // matrix[j][i], matrix[i][k]);
       }
     }
 
-    if (DEBUG) {
+    DEBUG({
       printf("Eliminated\n");
       print_matrix(matrix, n);
-    }
+    })
   }
+
+  compute_end = getticks();
+
+  printf("Compute GE on %d x %d Matrix: %lf (s)\n", n, n,
+         ((double)(compute_end - compute_start) / TICKS_PER_SECOND));
+
+  ticks write_start, write_end;
+
+  write_start = getticks();
 
   write_matrix(matrix, output_filename, n);
 
-  // ticks finish = getticks();
-  // printf("Total time for Serial Gaussian Elimination is %lf seconds\n",
-  // (double)(finish - start) / TICKS_PER_SECOND);
-  if (DEBUG) {
-    print_matrix(matrix, n);
-  }
+  write_end = getticks();
+
+  printf("Write on %d x %d Matrix: %lf (s)\n", n, n,
+         ((double)(write_end - write_start) / TICKS_PER_SECOND));
+
+  DEBUG(print_matrix(matrix, n);)
 
   for (int i = 0; i < n; i++) {
     free(matrix[i]);
