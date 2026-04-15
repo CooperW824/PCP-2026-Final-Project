@@ -21,7 +21,8 @@
 
 typedef uint64_t ticks;
 
-#define DEBUG
+#define POWER9
+#define EPSILON 1e-8
 
 #ifdef POWER9
 // POWER9 specific timing function and macros for performance measurement
@@ -409,6 +410,9 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
         for (int j = iter; j < matrix_size; j++) {
           submatrix[i * matrix_size + j] -=
               factor * (pivot_row[j] / pivot_denominator);
+          if (fabs(submatrix[i * matrix_size + j]) < EPSILON) {
+            submatrix[i * matrix_size + j] = 0;
+          }
         }
       }
     }
