@@ -3,6 +3,8 @@
 #include<unistd.h>
 #include<stdbool.h>
 #include<math.h>
+#include <unistd.h>
+#include <fcntl.h>
 #include<cuda.h>
 #include<cuda_runtime.h>
 
@@ -23,59 +25,68 @@ static __inline__ ticks getticks(void) {
 }
 
 // HELPER FUNCTION
-void print_matrix(float* A, int n) {
+void print_matrix(double* A, int n) {
   for (int i = 0; i < n; i++) {
-    for (int j = 0; j < n + 1; j++) {
-      printf("%8.3f ", A[i*(n+1) + j]);
+    for (int j = 0; j < n; j++) {
+      printf("%8.3f ", A[i*n + j]);
     }
     printf("\n");
   }
   printf("\n");
 }
 
-// TODO fix, this is for testing
-float* read_file(char* file, int n) {
-  FILE *fptr;
-  fptr = fopen(file, "r");
-  if (fptr == NULL) {
-    printf("Error opening file");
+double* read_file(char* file, int n) {
+  FILE* f = fopen(file, "rb");
+  if (!f) {
+    perror("Error opening file");
     return NULL;
   }
 
-  float* matrix;
-  cudaMallocManaged(&matrix, n*(n+1)*sizeof(float));
-  for (int i = 0; i < n; i++) {
-    for (int j = 0; j < n+1; j++) {
-      fscanf(fptr, "%f", &matrix[i*(n+1) + j]);
-    }
+  size_t count = (size_t)n * (size_t)n;
+  size_t bytes = count * sizeof(double);
+
+  double* buffer;
+  cudaMallocManaged(&buffer, bytes);
+  if (!buffer) {
+    perror("cudaMallocManaged failed");
+    fclose(f);
+    return NULL;
   }
 
-  fclose(fptr);
-  return matrix;
+  size_t items_read = fread(buffer, sizeof(double), count, f);
+
+  if (items_read != count) {
+    fprintf(stderr, "Error: expected %zu doubles, got %zu\n", count, items_read);
+    cudaFree(buffer);
+    fclose(f);
+    return NULL;
+  }
+
+  fclose(f);
+  return buffer;
 }
 
-
-__global__ void normalize(float * matrix, int offset, int n, float pivot) {
+__global__ void normalize(double * matrix, int offset, int n, double pivot) {
   unsigned int index  = blockIdx.x * blockDim.x + threadIdx.x;
   unsigned int stride = blockDim.x * gridDim.x;
 
-  for (unsigned int i = index + offset; i < n+1; i += stride) {
-  	matrix[offset*(n+1) + i] /= pivot;
+  for (unsigned int i = index + offset; i < n; i += stride) {
+  	matrix[offset*n + i] /= pivot;
   }
 }
 
 
 // TODO shared memory for factor should make it faster
-__global__ void elimination(float* matrix, int n, int i) {
+__global__ void elimination(double* matrix, int n, int i) {
   int j = blockIdx.x + i + 1;
   if (j >= n) return;
 
   int offset = threadIdx.x;
   int stride = blockDim.x;
 
-  float factor = matrix[j*(n+1) + i];
-  for (int k = i + offset; k < (n+1); k += stride) {
-      matrix[j*(n+1) + k] -= factor * matrix[i*(n+1) + k];
+  double factor = matrix[j*n + i];
+  for (int k = i + offset; k < n; k += stride) {
+      matrix[j*n + k] -= factor * matrix[i*n + k];
   }
 }
 
@@ -85,12 +96,13 @@ int main(int argc, char* argv[]) {
     return 0;
   }
 
-	int n = atoi(argv[1]); //TODO 1 << argv[1]
+	int n = 1 << atoi(argv[1]);
   char* filename = argv[2];
-  float *matrix = read_file(filename, n);
+  double *matrix = read_file(filename, n);
   int threadsPerBlock = atoi(argv[3]);
+  int numBlocks = n-1;
 
-  cudaMemPrefetchAsync(matrix, n*(n+1)*sizeof(float), 0, 0);
+  cudaMemPrefetchAsync(matrix, n*n*sizeof(double), 0, 0);
 
   print_matrix(matrix, n);
   ticks start = getticks();
@@ -98,29 +110,31 @@ int main(int argc, char* argv[]) {
   for (int i = 0; i < n; i++) {
   	// max pivot
 	  int max_row = i;
-	  float max_pivot = fabs(matrix[i*(n+1) + i]);
+	  double max_pivot = fabs(matrix[i*n + i]);
 	  for (int j = i+1; j < n; j++) {
-	    if (fabs(matrix[j*(n+1) + i]) > max_pivot) {
-	      max_pivot = fabs(matrix[j*(n+1) + i]);
+	    if (fabs(matrix[j*n + i]) > max_pivot) {
+	      max_pivot = fabs(matrix[j*n + i]);
 	      max_row = j;
 	    }
 	  }
 
-    printf("Max row %d Max pivot %f\n", max_row, max_pivot);
+    printf("Max row %d Max pivot %lf\n", max_row, max_pivot);
 
 	  // TODO is a memcpy or smth faster?
 	  // swap elements in rows
-		for (int j = 0; j < n+1; j++) {
-    	float temp = matrix[i*(n+1) + j];
-    	matrix[i*(n+1) + j] = matrix[max_row*(n+1) + j];
-    	matrix[max_row*(n+1) + j] = temp;
+		for (int j = 0; j < n; j++) {
+    	double temp = matrix[i*n + j];
+    	matrix[i*n + j] = matrix[max_row*n + j];
+    	matrix[max_row*n + j] = temp;
 		}
 
     printf("Swapped\n");
     print_matrix(matrix, n);
 
+    numBlocks = (i < n - 1) ? (n - i - 1) : 1;
+
     // normalize
-    float pivot = matrix[i*(n+1) + i];
+    double pivot = matrix[i*n + i];
     normalize<<<numBlocks, threadsPerBlock>>>(matrix, i, n, pivot);
   	cudaDeviceSynchronize();
 
@@ -128,7 +142,6 @@ int main(int argc, char* argv[]) {
     print_matrix(matrix, n);
 
   	// elimination step
-    numBlocks = n - i - 1;
   	elimination<<<numBlocks, threadsPerBlock>>>(matrix, n, i);
 	  cudaDeviceSynchronize();
 
