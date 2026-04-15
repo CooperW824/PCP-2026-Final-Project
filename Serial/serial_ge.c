@@ -1,11 +1,10 @@
 #include <fcntl.h>
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
-#include <fcntl.h>
-#include <stdbool.h>
 
 typedef uint64_t ticks;
 bool DEBUG = false;
@@ -88,22 +87,41 @@ double **read_file(char *file, int n) {
   return matrix;
 }
 
+void write_matrix(double **matrix, char *filename, int n) {
+  int fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd == -1) {
+    perror("Error opening output matrix file");
+    return;
+  }
+
+  for (int i = 0; i < n; i++) {
+    ssize_t w = write(fd, matrix[i], n * sizeof(double));
+    if (w <= 0) {
+      perror("matrix output file write failed");
+      return;
+    }
+  }
+
+  close(fd);
+}
+
 int main(int argc, char **argv) {
-  if (argc != 3) {
+  if (argc != 4) {
     printf("Incorrect number of input parameters");
     return 0;
   }
 
   int n = atoi(argv[1]);
-	n = 1 << n;
-  char *filename = argv[2];
-  double **matrix = read_file(filename, n);
+  n = 1 << n;
+  char *input_filename = argv[2];
+  char *output_filename = argv[3];
+  double **matrix = read_file(input_filename, n);
 
   if (DEBUG) {
-    print_matrix(matrix, n);  
+    print_matrix(matrix, n);
   }
-  
-  //ticks start = getticks();
+
+  // ticks start = getticks();
 
   for (int i = 0; i < n; i++) {
     // max pivot
@@ -134,9 +152,6 @@ int main(int argc, char **argv) {
 
     // normalize
     double pivot = matrix[i][i];
-    for (int j = i; j < n; j++) {
-      matrix[i][j] /= pivot;
-    }
 
     if (DEBUG) {
       printf("Normalized\n");
@@ -148,8 +163,9 @@ int main(int argc, char **argv) {
       double factor = matrix[j][i];
       for (int k = i; k < n; k++) {
         // printf("before %f \n", matrix[j][k]);
-        matrix[j][k] -= factor * matrix[i][k];
-        // printf("after %f (with %f and pivot %f)\n", matrix[j][k], matrix[j][i], matrix[i][k]);
+        matrix[j][k] -= factor * (matrix[i][k] / pivot);
+        // printf("after %f (with %f and pivot %f)\n", matrix[j][k],
+        // matrix[j][i], matrix[i][k]);
       }
     }
 
@@ -159,8 +175,11 @@ int main(int argc, char **argv) {
     }
   }
 
-  //ticks finish = getticks();
-  //printf("Total time for Serial Gaussian Elimination is %lf seconds\n", (double)(finish - start) / TICKS_PER_SECOND);
+  write_matrix(matrix, output_filename, n);
+
+  // ticks finish = getticks();
+  // printf("Total time for Serial Gaussian Elimination is %lf seconds\n",
+  // (double)(finish - start) / TICKS_PER_SECOND);
   if (DEBUG) {
     print_matrix(matrix, n);
   }
