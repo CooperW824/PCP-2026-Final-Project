@@ -1,5 +1,5 @@
 #! /bin/bash 
 
-for i in {8..15}; do
-	./build/matrix-generator ./${i}x${i}.mat $i
+for i in {10..15}; do
+	./build/matrix-generator.bin ./${i}x${i}.mat $i
 done

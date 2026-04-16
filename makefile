@@ -1,7 +1,7 @@
 CCFLAGS = -Wall -Wextra -O3
 CUDAFLAGS = -Wall -Wextra -O3
 
-all: build/matrix-generator.bin build/mpi-ge-serial-IO.bin build/mpi-ge-parallel-IO.bin
+all: build/matrix-generator.bin build/mpi-ge-serial-IO.bin build/mpi-ge-parallel-IO.bin build/serial-ge.bin
 
 build/matrix-generator.bin: Utils/matrix-generator.c
 	gcc $(CCFLAGS) -o build/matrix-generator.bin Utils/matrix-generator.c
@@ -9,7 +9,7 @@ build/matrix-generator.bin: Utils/matrix-generator.c
 build/mpi-ge-serial-IO.bin: MPI-Serial-IO/main.c
 	mpicc $(CCFLAGS) -o build/mpi-ge-serial-IO.bin MPI-Serial-IO/main.c
 
-build/mpi-ge-parallel-IO.bin: MPI-Parallel/main.c
+build/mpi-ge-parallel-IO.bin: MPI-Parallel-IO/main.c
 	mpicc $(CCFLAGS) -o build/mpi-ge-parallel-IO.bin MPI-Parallel-IO/main.c
 
 build/cuda-only-ge.bin: CUDA/cuda_only_ge.cu
