@@ -83,6 +83,19 @@ void write_matrix(double *matrix, char *filename, int n) {
     return;
   }
 
+  // Write has a max of 2GB so we need to divide the matrix in to 8 chunks
+  int total_bytes_written = 0;
+  for (int i = 0; i < 8; i++) {
+    int bytes_written = write(fd, matrix + (i * ((n*n) / 8)), (total) / 8);
+    if (bytes_written == -1) {
+      perror("Error writing to file\n");
+      close(fd);
+      free(matrix);
+    }
+    total_bytes_written += bytes_written;
+  }
+  printf("bytes written: %d\n", total_bytes_written);
+
   close(fd);
 }
 
@@ -151,7 +164,7 @@ int main(int argc, char* argv[]) {
   char *input_filename = argv[2];
   char *output_filename = argv[3];
 
-        int n = 1 << atoi(argv[1]);
+  int n = 1 << atoi(argv[1]);
   int threadsPerBlock = atoi(argv[4]);
   int numBlocks = n-1;
 
