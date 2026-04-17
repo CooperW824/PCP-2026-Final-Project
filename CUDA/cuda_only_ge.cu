@@ -66,50 +66,75 @@ double* read_file(char* file, int n) {
   return buffer;
 }
 
-__global__ void normalize(double * matrix, int offset, int n, double pivot) {
-  unsigned int index  = blockIdx.x * blockDim.x + threadIdx.x;
-  unsigned int stride = blockDim.x * gridDim.x;
-
-  for (unsigned int i = index + offset; i < n; i += stride) {
-  	matrix[offset*n + i] /= pivot;
+void write_matrix(double *matrix, char *filename, int n) {
+  int fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd == -1) {
+    perror("Error opening output matrix file");
+    return;
   }
-}
 
+  size_t total = (size_t)n * (size_t)n * sizeof(double);
+
+  ssize_t w = write(fd, matrix, total);
+  if (w != (ssize_t)total) {
+    perror("matrix output file write failed");
+    close(fd);
+    return;
+  }
+
+  close(fd);
+}
 
 // TODO shared memory for factor should make it faster
 __global__ void elimination(double* matrix, int n, int i) {
-  int j = blockIdx.x + i + 1;
-  if (j >= n) return;
+    int j = blockIdx.x + i + 1;
+    if (j >= n) return;
 
-  int offset = threadIdx.x;
-  int stride = blockDim.x;
+    int offset = threadIdx.x;
+    int stride = blockDim.x;
 
-  double factor = matrix[j*n + i];
-  for (int k = i + offset; k < n; k += stride) {
-      matrix[j*n + k] -= factor * matrix[i*n + k];
-  }
+    double pivot = matrix[i*n + i];
+    double factor = matrix[j*n + i];
+
+    for (int k = i + offset; k < n; k += stride) {
+        matrix[j*n + k] -= factor * (matrix[i*n + k] / pivot);
+    }
 }
 
 int main(int argc, char* argv[]) {
-	if (argc != 4) {
+	if (argc != 5) {
     printf("Incorrect number of input parameters");
     return 0;
   }
 
+  char *input_filename = argv[2];
+  char *output_filename = argv[3];
+
 	int n = 1 << atoi(argv[1]);
-  char* filename = argv[2];
-  double *matrix = read_file(filename, n);
-  int threadsPerBlock = atoi(argv[3]);
+  int threadsPerBlock = atoi(argv[4]);
   int numBlocks = n-1;
 
+  ticks start_read = getticks();
+  double *matrix = read_file(input_filename, n);
+  ticks finish_read = getticks();
+  printf("Total time for CUDA read is %lf seconds\n", (double)(finish_read - start_read) / TICKS_PER_SECOND);
+ 
   cudaMemPrefetchAsync(matrix, n*n*sizeof(double), 0, 0);
 
   #ifdef DEBUG
   print_matrix(matrix, n);
   #endif
+
+  ticks total_max ;
+  ticks total_elim ;
+  
+
   ticks start = getticks();
 
   for (int i = 0; i < n; i++) {
+
+    ticks start_max = getticks();
+
   	// max pivot
 	  int max_row = i;
 	  double max_pivot = fabs(matrix[i*n + i]);
@@ -139,10 +164,13 @@ int main(int argc, char* argv[]) {
 
     numBlocks = (i < n - 1) ? (n - i - 1) : 1;
 
+    ticks end_max = getticks();
+    total_max += (end_max - start_max);
+
     // normalize
-    double pivot = matrix[i*n + i];
-    normalize<<<numBlocks, threadsPerBlock>>>(matrix, i, n, pivot);
-  	cudaDeviceSynchronize();
+    // double pivot = matrix[i*n + i];
+    // normalize<<<numBlocks, threadsPerBlock>>>(matrix, i, n, pivot);
+  	// cudaDeviceSynchronize();
 
     #ifdef DEBUG
     printf("Normalized\n");
@@ -153,6 +181,9 @@ int main(int argc, char* argv[]) {
   	elimination<<<numBlocks, threadsPerBlock>>>(matrix, n, i);
 	  cudaDeviceSynchronize();
     
+    ticks end_elim = getticks();
+    total_elim += (end_elim - end_max);
+
     #ifdef DEBUG
     printf("Eliminated\n");
     print_matrix(matrix, n);
@@ -160,8 +191,18 @@ int main(int argc, char* argv[]) {
 	}
 
   ticks finish = getticks();
-  printf("Total time for CUDA Gaussian Elimination is %lf seconds\n", (double)(finish - start) / TICKS_PER_SECOND);
+  printf("Total time for CUDA computation is %lf seconds\n", (double)(finish - start) / TICKS_PER_SECOND);
+  
+  printf("with find max+swap at %lf and elimination at %lf seconds\n", (double)(total_max) / TICKS_PER_SECOND, (double)(total_elim) / TICKS_PER_SECOND);
+  
+  #ifdef DEBUG
   print_matrix(matrix, n);
+  #endif
 
+  ticks start_write = getticks();
+  write_matrix(matrix, output_filename, n);
+  ticks finish_write = getticks();
+  printf("Total time for CUDA write is %lf seconds\n", (double)(finish_write - start_write) / TICKS_PER_SECOND);
+ 
   cudaFree(matrix);
 }
