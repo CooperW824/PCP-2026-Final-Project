@@ -49,17 +49,23 @@ int main(int argc, char **argv) {
     for (int j = 0; j < num_rows; j++) {
       int value = rand();
       double normalized_value = (double)value / RAND_MAX;
-      double matrix_value = MIN_RANDOM_VALUE + normalized_value * (MAX_RANDOM_VALUE - MIN_RANDOM_VALUE);
+      double matrix_value =
+          MIN_RANDOM_VALUE +
+          normalized_value * (MAX_RANDOM_VALUE - MIN_RANDOM_VALUE);
       matrix[i * num_rows + j] = matrix_value;
     }
   }
 
-  int bytes_written = write(fd, matrix, num_rows * num_rows * sizeof(double));
-  if (bytes_written == -1) {
-    fprintf(stderr, "Error writing to file: %s\n", filepath);
-    close(fd);
-    free(matrix);
-    return EXIT_FAILURE;
+  // Write has a max of 2GB so we need to divide the matrix in to 8 chunks
+  for (int i = 0; i < 8; i++) {
+    int bytes_written =
+        write(fd, matrix + (i * ((num_rows * num_rows) / 8)), (num_rows * num_rows * sizeof(double)) / 8);
+    if (bytes_written == -1) {
+      fprintf(stderr, "Error writing to file: %s\n", filepath);
+      close(fd);
+      free(matrix);
+      return EXIT_FAILURE;
+    }
   }
 
   close(fd);
