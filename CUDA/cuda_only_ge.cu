@@ -143,7 +143,7 @@ __global__ void elimination(double* matrix, int n, int i) {
 }
 
 int main(int argc, char* argv[]) {
-	if (argc != 5) {
+        if (argc != 5) {
     printf("Incorrect number of input parameters");
     return 0;
   }
@@ -151,7 +151,7 @@ int main(int argc, char* argv[]) {
   char *input_filename = argv[2];
   char *output_filename = argv[3];
 
-	int n = 1 << atoi(argv[1]);
+        int n = 1 << atoi(argv[1]);
   int threadsPerBlock = atoi(argv[4]);
   int numBlocks = n-1;
 
@@ -161,7 +161,7 @@ int main(int argc, char* argv[]) {
 
   printf("Running Gaussian Elimination with only CUDA for %d x %d matrix\n", n, n);
   printf("Total time for CUDA read is %lf seconds\n", (double)(finish_read - start_read) / TICKS_PER_SECOND);
- 
+
   cudaMemPrefetchAsync(matrix, n*n*sizeof(double), 0, 0);
 
   #ifdef DEBUG
@@ -195,13 +195,13 @@ int main(int argc, char* argv[]) {
 
     start_swap = getticks();
 
-	  // TODO would a kernel be faster
-	  // swap elements in rows
-		for (int j = 0; j < n; j++) {
-    	double temp = matrix[i*n + j];
-    	matrix[i*n + j] = matrix[(*max_row)*n + j];
-    	matrix[(*max_row)*n + j] = temp;
-		}
+    // TODO would a kernel be faster
+    // swap elements in rows
+    for (int j = 0; j < n; j++) {
+      double temp = matrix[i*n + j];
+      matrix[i*n + j] = matrix[(*max_row)*n + j];
+      matrix[(*max_row)*n + j] = temp;
+    }
 
     #ifdef DEBUG
     printf("Swapped\n");
@@ -215,8 +215,8 @@ int main(int argc, char* argv[]) {
     total_swap += (end_max - start_swap);
 
     elimination<<<numBlocks, threadsPerBlock>>>(matrix, n, i);
-	  cudaDeviceSynchronize();
-    
+    cudaDeviceSynchronize();
+
     ticks end_elim = getticks();
     total_elim += (end_elim - end_max);
 
@@ -224,13 +224,13 @@ int main(int argc, char* argv[]) {
     printf("Eliminated\n");
     print_matrix(matrix, n);
     #endif
-	}
+  }
 
   ticks finish = getticks();
   printf("Total time for CUDA computation is %lf seconds\n", (double)(finish - start) / TICKS_PER_SECOND);
-  
-  printf("with find max+swap at %lf\nswap at %lf \nelimination at %lf seconds\n", (double)(total_max) / TICKS_PER_SECOND, (double)(total_swap) / TICKS_PER_SECOND, (double)(total_elim) / TICKS_PER_SECOND);
-  
+
+  printf("with find max+swap at %lfswap at %lf elimination at %lf seconds\n", (double)(total_max) / TICKS_PER_SECOND, (double)(total_swap) / TICKS_PER_SECOND, (double)(total_elim) / TICKS_PER_SECOND);
+
   #ifdef DEBUG
   print_matrix(matrix, n);
   #endif
@@ -239,6 +239,6 @@ int main(int argc, char* argv[]) {
   write_matrix(matrix, output_filename, n);
   ticks finish_write = getticks();
   printf("Total time for CUDA write is %lf seconds\n", (double)(finish_write - start_write) / TICKS_PER_SECOND);
- 
+
   cudaFree(matrix);
 }
