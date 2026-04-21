@@ -166,11 +166,6 @@ int main(int argc, char **argv) {
     // normalize
     double pivot = matrix[i][i];
 
-    DEBUG({
-      printf("Normalized\n");
-      print_matrix(matrix, n);
-    })
-
     // elimination step
     for (int j = i + 1; j < n; j++) {
       double factor = matrix[j][i];

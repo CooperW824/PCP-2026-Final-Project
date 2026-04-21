@@ -77,7 +77,7 @@ void write_matrix(double *matrix, char *filename, int n) {
   size_t total = (size_t)n * (size_t)n * sizeof(double);
 
   // Write has a max of 2GB so we need to divide the matrix in to 8 chunks
-  int total_bytes_written = 0;
+  unsigned long total_bytes_written = 0;
   for (int i = 0; i < 8; i++) {
     int bytes_written = write(fd, matrix + (i * ((n*n) / 8)), (total) / 8);
     if (bytes_written == -1) {
