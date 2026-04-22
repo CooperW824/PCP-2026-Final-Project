@@ -10,7 +10,6 @@
  * @copyright Copyright (c) Cooper Werner & Xenia Khusid, 2026
  */
 
-#include <math.h>
 #include <mpi.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -23,6 +22,7 @@ typedef uint64_t ticks;
 
 #define POWER9
 #define EPSILON 1e-8
+#define DEVICES_PER_NODE 6
 
 #ifdef POWER9
 // POWER9 specific timing function and macros for performance measurement
@@ -73,7 +73,8 @@ void memswap(void *a, void *b, size_t n);
  */
 void pivot_rows(double *submatrix, int matrix_size, int rank,
                 int world_comm_size, int current_iter_num,
-                int rank_starting_row, int number_of_rows_responsible_for);
+                int rank_starting_row, int number_of_rows_responsible_for,
+                uint8_t cuda_device, size_t threads_per_block);
 
 /**
  * @brief Performs Gaussian elimination on a distributed matrix. Each process is
@@ -93,27 +94,65 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
  */
 void gaussian_elimination(double *submatrix, int matrix_size, int rank,
                           int world_comm_size, int rank_starting_row,
-                          int number_of_rows_responsible_for);
+                          int number_of_rows_responsible_for,
+                          uint8_t cuda_device, size_t threads_per_block);
 
-extern bool submatrix_alloc(double **submatrix, size_t matrix_size,
+/// ------------------ External CUDA Functions --------------------
+extern bool submatrix_alloc(double **submatrix, size_t matrix_cols,
                             size_t submatrix_rows);
 extern bool pivot_data_alloc(double **pivot, int **row);
+extern bool pivot_row_alloc(double **pivot_row, size_t matrix_size);
 extern void pivot_data_free(double *pivot, int *row);
 extern void submatrix_free(double *submatrix);
+extern void pivot_row_free(double *pivot_row);
+
+/**
+ * @brief Finds the max pivot value and the row that contains that pivot value
+ * for the local submatrix.
+ *
+ * @param submatrix The rank-local submatrix.
+ * @param matrix_size The number of columns in the submatrix
+ * @param submatrix_rows The number of rows that the submatrix is responsible
+ * for
+ * @param iteration_num The current iteration for the GE process.
+ * @param max_pivot The max pivot for the submatrix
+ * @param max_row The max row for the submatrix
+ * @param cuda_device the cuda device to run the kernel on
+ * @param threads_per_block the number of threads per block to run with
+ * @param current_rank the number of the rank that is running the kernel
+ */
 extern void find_submatrix_max_pivot(double *submatrix, size_t matrix_size,
                                      size_t submatrix_rows,
                                      size_t iteration_num, double *max_pivot,
                                      int *max_row, uint8_t cuda_device,
                                      size_t threads_per_block,
-                                     size_t shared_mem);
-extern void eliminate_row(double *submatrix, size_t num_cols,
-                          size_t submatrix_rows, size_t elim_iteration,
-                          uint8_t cuda_device, size_t blocks_per_grid,
-                          size_t threads_per_block);
+                                     size_t current_rank);
+
+/**
+ * @brief Performs elimination on a submatrix. If the submatrix contains only
+ * data from before the current iteration then the submatrix is unmodified. If
+ * the submatrix contains data that has some data from before the current
+ * iteration then only the data after the current iteration will be modified.
+ *
+ * @param submatrix the submatrix to process.
+ * @param pivot_row the full row of data to be used in the elimination.
+ * @param num_cols the number of columns in the matrix
+ * @param submatrix_rows the number of rows that the submatrix contains
+ * @param elim_iteration the current iteration for the elimination
+ * @param cuda_device the cuda device to run the elimination on
+ * @param threads_per_block the number of threads per block to run with
+ * @param current_rank the rank of the current process.
+ */
+extern void eliminate_submatrix(double *submatrix, double *pivot_row,
+                                size_t num_cols, size_t submatrix_rows,
+                                size_t elim_iteration, uint8_t cuda_device,
+                                size_t threads_per_block, int current_rank);
 
 int main(int argc, char **argv) {
-  if (argc < 4) {
-    fprintf(stderr, "Usage: %s <input_file> <output_file> <matrix_size>\n",
+  if (argc < 5) {
+    fprintf(stderr,
+            "Usage: %s <input_file> <output_file> <matrix_size> "
+            "<threads_per_block>\n",
             argv[0]);
     return EXIT_FAILURE;
   }
@@ -121,10 +160,13 @@ int main(int argc, char **argv) {
   char *input_file = argv[1];
   char *output_file = argv[2];
   int matrix_size = 1 << atoi(argv[3]);
+  int threads_per_block = atoi(argv[4]);
   MPI_Init(&argc, &argv);
   int rank, world_comm_size;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &world_comm_size);
+
+  int cuda_device = rank % DEVICES_PER_NODE;
 
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -179,7 +221,8 @@ int main(int argc, char **argv) {
   gaussian_elimination_start = getticks();
 
   gaussian_elimination(submatrix, matrix_size, rank, world_comm_size,
-                       rank_starting_row, number_of_rows_responsible_for);
+                       rank_starting_row, number_of_rows_responsible_for,
+                       cuda_device, threads_per_block);
 
   gaussian_elimination_end = getticks();
 
@@ -217,7 +260,7 @@ int main(int argc, char **argv) {
   // one that allocated memory for full_matrix, but it's safe to free a null
   // pointer, so we can just free it on all ranks without needing an if
   // statement
-  free(submatrix);
+  submatrix_free(submatrix);
   MPI_Finalize();
   return EXIT_SUCCESS;
 }
@@ -232,7 +275,8 @@ void memswap(void *a, void *b, size_t n) {
 
 void pivot_rows(double *submatrix, int matrix_size, int rank,
                 int world_comm_size, int current_iter_num,
-                int rank_starting_row, int number_of_rows_responsible_for) {
+                int rank_starting_row, int number_of_rows_responsible_for,
+                uint8_t cuda_device, size_t threads_per_block) {
   int rank_owning_pivot_row = current_iter_num / number_of_rows_responsible_for;
   int local_pivot_row_index = current_iter_num % number_of_rows_responsible_for;
 
@@ -240,43 +284,29 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
   // (the largest absolute value in the current column among the rows it is
   // responsible for)
 
-  // TODO: Replace with Xenia's Kernel
-  double *local_pivot_candidates =
-      malloc(sizeof(double) * number_of_rows_responsible_for);
+  double *pivot;
+  int *pivot_row_index;
 
-  if (local_pivot_candidates == NULL) {
-    fprintf(stderr, "Memory allocation failed\n");
-    MPI_Finalize();
-    exit(EXIT_FAILURE);
-  }
+  pivot_data_alloc(&pivot, &pivot_row_index);
 
-  double *global_pivot_candidates = NULL;
-  if (rank == rank_owning_pivot_row) {
-    global_pivot_candidates = malloc(sizeof(double) * matrix_size);
-    if (global_pivot_candidates == NULL) {
-      fprintf(stderr, "Memory allocation failed\n");
-      free(local_pivot_candidates);
-      MPI_Finalize();
-      exit(EXIT_FAILURE);
-    }
-  }
+  find_submatrix_max_pivot(
+      submatrix, matrix_size, number_of_rows_responsible_for, current_iter_num,
+      pivot, pivot_row_index, cuda_device, threads_per_block, rank);
 
-  for (int i = rank_starting_row;
-       i < rank_starting_row + number_of_rows_responsible_for; i++) {
-    if (i >= current_iter_num) {
-      local_pivot_candidates[i - rank_starting_row] = fabs(
-          submatrix[(i - rank_starting_row) * matrix_size + current_iter_num]);
-    } else {
-      local_pivot_candidates[i - rank_starting_row] = 0.0;
-    }
-  }
+  // So then now we have the pivots and the row_index from each submatrix
+
+  // So then we create an array of candidates from each submatrix
+  double *global_pivot_candidates = malloc(world_comm_size * sizeof(double));
+  int *pivot_candidates_indicies = malloc(world_comm_size * sizeof(int));
 
   // 2. Use MPI to gather the pivot candidates from all ranks and determine the
   // global pivot row
 
-  MPI_Gather(local_pivot_candidates, number_of_rows_responsible_for, MPI_DOUBLE,
-             global_pivot_candidates, number_of_rows_responsible_for,
-             MPI_DOUBLE, rank_owning_pivot_row, MPI_COMM_WORLD);
+  MPI_Gather(pivot, 1, MPI_DOUBLE, global_pivot_candidates, 1, MPI_DOUBLE,
+             rank_owning_pivot_row, MPI_COMM_WORLD);
+
+  MPI_Gather(pivot_row_index, 1, MPI_INT, pivot_candidates_indicies,
+             world_comm_size, MPI_INT, rank_owning_pivot_row, MPI_COMM_WORLD);
 
   int best_pivot = -1;
   int rows_to_swap[2] = {-1, -1};
@@ -315,8 +345,9 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
   if (rows_to_swap[0] == -1 && rows_to_swap[1] == -1) {
     // No cross-rank swap needed, so we can just return
-    free(local_pivot_candidates);
     free(global_pivot_candidates);
+    free(pivot_candidates_indicies);
+    pivot_data_free(pivot, pivot_row_index);
     return;
   }
 
@@ -359,26 +390,29 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
   // Wait for the non-blocking communication to complete
   MPI_Waitall(2, requests, statuses);
 
-  free(local_pivot_candidates);
+  free(global_pivot_candidates);
+  free(pivot_candidates_indicies);
+  pivot_data_free(pivot, pivot_row_index);
   // Only the pivot owner rank allocated memory for global_pivot_candidates
   // The rest are null, but its safe to call free on a null pointer,
   // so we can just free it on all ranks without needing an if statement
-  free(global_pivot_candidates);
 }
 
 void gaussian_elimination(double *submatrix, int matrix_size, int rank,
                           int world_comm_size, int rank_starting_row,
-                          int number_of_rows_responsible_for) {
-  double *pivot_row = (double *)malloc(matrix_size * sizeof(double));
-  if (pivot_row == NULL) {
-    fprintf(stderr, "Memory allocation failed\n");
+                          int number_of_rows_responsible_for,
+                          uint8_t cuda_device, size_t threads_per_block) {
+
+  double *pivot_row;
+  if (!pivot_row_alloc(&pivot_row, matrix_size)) {
     MPI_Finalize();
     exit(EXIT_FAILURE);
-  }
+  };
 
   for (int iter = 0; iter < matrix_size; iter++) {
     pivot_rows(submatrix, matrix_size, rank, world_comm_size, iter,
-               rank_starting_row, number_of_rows_responsible_for);
+               rank_starting_row, number_of_rows_responsible_for, cuda_device,
+               threads_per_block);
 
     // The pivot lives at matrix[iter * matrix_size + iter]
     // We need to identify which process owns the pivot row and broadcast the
@@ -395,9 +429,9 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
     MPI_Bcast(pivot_row, matrix_size, MPI_DOUBLE, pivot_owner_rank,
               MPI_COMM_WORLD);
 
-    eliminate_row(submatrix, matrix_size, number_of_rows_responsible_for, iter,
-                  uint8_t cuda_device, size_t blocks_per_grid,
-                  size_t threads_per_block);
+    eliminate_submatrix(submatrix, pivot_row, matrix_size,
+                        number_of_rows_responsible_for, iter, cuda_device,
+                        threads_per_block, rank);
 
 #ifdef DEBUG
     double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
@@ -417,5 +451,5 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
 #endif
   }
 
-  free(pivot_row);
+  pivot_row_free(pivot_row);
 }

@@ -2,8 +2,6 @@
 #include <cstdint>
 #include <cuda.h>
 #include <cuda_runtime.h>
-#include <stddef.h>
-#include <stdint.h>
 
 #define EPSILON 1e-8
 
@@ -109,7 +107,8 @@ __global__ void find_pivot(double *submatrix, int num_cols, int submatrix_rows,
   double local_max = 0.0;
   int local_idx = iteration_num;
 
-  for (int j = i + threadIdx.x; j < submatrix_rows; j += blockDim.x) {
+  for (int j = iteration_num + threadIdx.x; j < submatrix_rows;
+       j += blockDim.x) {
     double val = fabs(submatrix[j * num_cols + iteration_num]);
     if (val > local_max) {
       local_max = val;
@@ -160,17 +159,18 @@ void find_submatrix_max_pivot(double *submatrix, size_t matrix_size,
   cudaMemPrefetchAsync(max_pivot, sizeof(double), cuda_device, 0);
   cudaMemPrefetchAsync(max_row, sizeof(int), cuda_device, 0);
 
-  max_pivot<<<1, threads_per_block, shared_mem>>>(submatrix, matrix_size,
-                                                  submatrix_rows, iteration_num,
-                                                  max_pivot, max_row);
+  find_pivot<<<1, threads_per_block, shared_mem>>>(
+      submatrix, matrix_size, submatrix_rows, iteration_num, max_pivot,
+      max_row);
 
   cudaDeviceSynchronize();
 }
 
 /**
- * @brief Performs elimination on the full submatrix. This kernel requires that all rows in the submatrix are being eliminated.
- * Should use the same number of blocks per grid as the number of submatrix rows. Each row gets its own block.
- * 
+ * @brief Performs elimination on the full submatrix. This kernel requires that
+ * all rows in the submatrix are being eliminated. Should use the same number of
+ * blocks per grid as the number of submatrix rows. Each row gets its own block.
+ *
  * @param submatrix the submatrix to perform elimination on
  * @param pivot_row the full pivot row
  * @param num_cols the number of columns in the matrix
@@ -191,7 +191,7 @@ __global__ void full_submatrix_elimination(double *submatrix, double *pivot_row,
   double factor =
       submatrix[submatrix_row_to_eliminate * num_cols + elim_iteration];
 
-  for (int k = elim_iteration + offset; k < submatrix_rows; k += stride) {
+  for (int k = elim_iteration + offset; k < num_cols; k += stride) {
     submatrix[submatrix_row_to_eliminate * num_cols + k] -=
         factor * (pivot_row[k] / pivot);
 
@@ -202,14 +202,17 @@ __global__ void full_submatrix_elimination(double *submatrix, double *pivot_row,
 }
 
 /**
- * @brief Performs elimination on a portion of the submatrix. Only modifies the rows that are > than the elimination iteration.
- * Should use the same number of blocks as the number of submatrix rows as each block is responsible for its own row.
- * 
+ * @brief Performs elimination on a portion of the submatrix. Only modifies the
+ * rows that are > than the elimination iteration. Should use the same number of
+ * blocks as the number of submatrix rows as each block is responsible for its
+ * own row.
+ *
  * @param submatrix The submatrix to perform the operation on
  * @param pivot_row The pivot row used in performing the elimination
  * @param num_cols The number of columns in the matrix
  * @param submatrix_rows the number rows in the submatrix
- * @param elim_iteration the current iteration of the overall gaussian elimination.
+ * @param elim_iteration the current iteration of the overall gaussian
+ * elimination.
  */
 __global__ void partial_submatrix_elimination(double *submatrix,
                                               double *pivot_row, int num_cols,
@@ -228,7 +231,7 @@ __global__ void partial_submatrix_elimination(double *submatrix,
   double factor =
       submatrix[submatrix_row_to_eliminate * num_cols + elim_iteration];
 
-  for (int k = elim_iteration + offset; k < submatrix_rows; k += stride) {
+  for (int k = elim_iteration + offset; k < num_cols; k += stride) {
     submatrix[submatrix_row_to_eliminate * num_cols + k] -=
         factor * (pivot_row[k] / pivot);
     if (fabs(submatrix[submatrix_row_to_eliminate * num_cols + k]) < EPSILON) {
@@ -258,12 +261,11 @@ void eliminate_submatrix(double *submatrix, double *pivot_row, size_t num_cols,
     // Here we do a partial submatrix elimination
     partial_submatrix_elimination<<<submatrix_rows, threads_per_block>>>(
         submatrix, pivot_row, num_cols, submatrix_rows, elim_iteration);
-  } else
-    [
-		// All rows in the submatrix need to be eliminated so:
-		  full_submatrix_elimination<<<submatrix_rows, threads_per_block>>>(
-      submatrix, pivot_row, num_cols, submatrix_rows, elim_iteration);
-	]
+  } else {
+    // All rows in the submatrix need to be eliminated so:
+    full_submatrix_elimination<<<submatrix_rows, threads_per_block>>>(
+        submatrix, pivot_row, num_cols, submatrix_rows, elim_iteration);
+  }
 
   cudaDeviceSynchronize();
 }
