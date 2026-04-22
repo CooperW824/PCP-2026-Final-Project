@@ -146,7 +146,8 @@ int main(int argc, char **argv) {
                 &input_matrix_file);
 
   MPI_File_read_at(input_matrix_file,
-                   rank * number_of_rows_responsible_for * matrix_size,
+                   rank * number_of_rows_responsible_for * matrix_size *
+                       sizeof(double),
                    submatrix, number_of_rows_responsible_for * matrix_size,
                    MPI_DOUBLE, MPI_STATUS_IGNORE);
 
@@ -182,11 +183,12 @@ int main(int argc, char **argv) {
                 MPI_INFO_NULL, &output_matrix_file);
 
   MPI_File_write_at(output_matrix_file,
-                    rank * number_of_rows_responsible_for * matrix_size,
+                    rank * number_of_rows_responsible_for * matrix_size *
+                        sizeof(double),
                     submatrix, number_of_rows_responsible_for * matrix_size,
                     MPI_DOUBLE, MPI_STATUS_IGNORE);
 
-	MPI_File_close(&output_matrix_file);
+  MPI_File_close(&output_matrix_file);
 
   matrix_write_end = getticks();
 

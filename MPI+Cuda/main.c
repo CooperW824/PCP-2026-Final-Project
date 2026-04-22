@@ -24,6 +24,12 @@ typedef uint64_t ticks;
 #define EPSILON 1e-8
 #define DEVICES_PER_NODE 6
 
+#ifdef DEBUG
+#define DEBUG(statement) statement
+#else
+#define DEBUG(statement)
+#endif
+
 #ifdef POWER9
 // POWER9 specific timing function and macros for performance measurement
 #define TICKS_PER_SECOND 250000000.0
@@ -73,8 +79,8 @@ void memswap(void *a, void *b, size_t n);
  */
 void pivot_rows(double *submatrix, int matrix_size, int rank,
                 int world_comm_size, int current_iter_num,
-                int rank_starting_row, int number_of_rows_responsible_for,
-                uint8_t cuda_device, size_t threads_per_block);
+                int rank_starting_row, int submatrix_rows, uint8_t cuda_device,
+                size_t threads_per_block);
 
 /**
  * @brief Performs Gaussian elimination on a distributed matrix. Each process is
@@ -94,8 +100,8 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
  */
 void gaussian_elimination(double *submatrix, int matrix_size, int rank,
                           int world_comm_size, int rank_starting_row,
-                          int number_of_rows_responsible_for,
-                          uint8_t cuda_device, size_t threads_per_block);
+                          int submatrix_rows, uint8_t cuda_device,
+                          size_t threads_per_block);
 
 /// ------------------ External CUDA Functions --------------------
 extern bool submatrix_alloc(double **submatrix, size_t matrix_cols,
@@ -157,6 +163,8 @@ int main(int argc, char **argv) {
     return EXIT_FAILURE;
   }
 
+  DEBUG({ printf("Running In DEBUG MODE \n"); })
+
   char *input_file = argv[1];
   char *output_file = argv[2];
   int matrix_size = 1 << atoi(argv[3]);
@@ -184,13 +192,20 @@ int main(int argc, char **argv) {
 
   matrix_read_start = getticks();
 
-  int number_of_rows_responsible_for = matrix_size / world_comm_size;
-  int rank_starting_row = rank * number_of_rows_responsible_for;
+  int submatrix_rows = matrix_size / world_comm_size;
+  int rank_starting_row = rank * submatrix_rows;
+
+  DEBUG({
+    printf("Ranks: %d, Current Rank: %d, Matrix Size: %d, threads_per_block: "
+           "%d, submatrix rows: "
+           "%d, cuda_device %d \n",
+           world_comm_size, rank, matrix_size, threads_per_block, submatrix_rows,
+           cuda_device);
+  })
 
   double *submatrix;
 
-  if (!submatrix_alloc(&submatrix, matrix_size,
-                       number_of_rows_responsible_for)) {
+  if (!submatrix_alloc(&submatrix, matrix_size, submatrix_rows)) {
     if (rank == 0) {
       fprintf(stderr, "Failed to allocate memory for submatrix. ");
       MPI_Finalize();
@@ -203,10 +218,9 @@ int main(int argc, char **argv) {
   MPI_File_open(MPI_COMM_WORLD, input_file, MPI_MODE_RDONLY, MPI_INFO_NULL,
                 &input_matrix_file);
 
-  MPI_File_read_at(input_matrix_file,
-                   rank * number_of_rows_responsible_for * matrix_size,
-                   submatrix, number_of_rows_responsible_for * matrix_size,
-                   MPI_DOUBLE, MPI_STATUS_IGNORE);
+  MPI_File_read_at(
+      input_matrix_file, rank * submatrix_rows * matrix_size * sizeof(double),
+      submatrix, submatrix_rows * matrix_size, MPI_DOUBLE, MPI_STATUS_IGNORE);
 
   MPI_File_close(&input_matrix_file);
 
@@ -221,8 +235,8 @@ int main(int argc, char **argv) {
   gaussian_elimination_start = getticks();
 
   gaussian_elimination(submatrix, matrix_size, rank, world_comm_size,
-                       rank_starting_row, number_of_rows_responsible_for,
-                       cuda_device, threads_per_block);
+                       rank_starting_row, submatrix_rows, cuda_device,
+                       threads_per_block);
 
   gaussian_elimination_end = getticks();
 
@@ -240,10 +254,9 @@ int main(int argc, char **argv) {
   MPI_File_open(MPI_COMM_WORLD, output_file, MPI_MODE_CREATE | MPI_MODE_WRONLY,
                 MPI_INFO_NULL, &output_matrix_file);
 
-  MPI_File_write_at(output_matrix_file,
-                    rank * number_of_rows_responsible_for * matrix_size,
-                    submatrix, number_of_rows_responsible_for * matrix_size,
-                    MPI_DOUBLE, MPI_STATUS_IGNORE);
+  MPI_File_write_at(
+      output_matrix_file, rank * submatrix_rows * matrix_size * sizeof(double),
+      submatrix, submatrix_rows * matrix_size, MPI_DOUBLE, MPI_STATUS_IGNORE);
 
   MPI_File_close(&output_matrix_file);
 
@@ -275,10 +288,10 @@ void memswap(void *a, void *b, size_t n) {
 
 void pivot_rows(double *submatrix, int matrix_size, int rank,
                 int world_comm_size, int current_iter_num,
-                int rank_starting_row, int number_of_rows_responsible_for,
-                uint8_t cuda_device, size_t threads_per_block) {
-  int rank_owning_pivot_row = current_iter_num / number_of_rows_responsible_for;
-  int local_pivot_row_index = current_iter_num % number_of_rows_responsible_for;
+                int rank_starting_row, int submatrix_rows, uint8_t cuda_device,
+                size_t threads_per_block) {
+  int rank_owning_pivot_row = current_iter_num / submatrix_rows;
+  int local_pivot_row_index = current_iter_num % submatrix_rows;
 
   // 1. Each rank should find its pivot candidate for the current iteration
   // (the largest absolute value in the current column among the rows it is
@@ -289,9 +302,9 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
   pivot_data_alloc(&pivot, &pivot_row_index);
 
-  find_submatrix_max_pivot(
-      submatrix, matrix_size, number_of_rows_responsible_for, current_iter_num,
-      pivot, pivot_row_index, cuda_device, threads_per_block, rank);
+  find_submatrix_max_pivot(submatrix, matrix_size, submatrix_rows,
+                           current_iter_num, pivot, pivot_row_index,
+                           cuda_device, threads_per_block, rank);
 
   // So then now we have the pivots and the row_index from each submatrix
 
@@ -321,7 +334,7 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
     }
 
     if (best_pivot >= rank_starting_row &&
-        best_pivot < rank_starting_row + number_of_rows_responsible_for) {
+        best_pivot < rank_starting_row + submatrix_rows) {
       // The best pivot row is in the same rank, so we can just swap locally
       int local_best_pivot_index = best_pivot - rank_starting_row;
       if (local_best_pivot_index != local_pivot_row_index) {
@@ -352,7 +365,7 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
   }
 
   best_pivot = rows_to_swap[1];
-  int best_pivot_owner_rank = best_pivot / number_of_rows_responsible_for;
+  int best_pivot_owner_rank = best_pivot / submatrix_rows;
 
   // 4. If a cross-rank swap is needed, perform the necessary communication and
   // swapping
@@ -400,8 +413,8 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
 void gaussian_elimination(double *submatrix, int matrix_size, int rank,
                           int world_comm_size, int rank_starting_row,
-                          int number_of_rows_responsible_for,
-                          uint8_t cuda_device, size_t threads_per_block) {
+                          int submatrix_rows, uint8_t cuda_device,
+                          size_t threads_per_block) {
 
   double *pivot_row;
   if (!pivot_row_alloc(&pivot_row, matrix_size)) {
@@ -411,15 +424,15 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
 
   for (int iter = 0; iter < matrix_size; iter++) {
     pivot_rows(submatrix, matrix_size, rank, world_comm_size, iter,
-               rank_starting_row, number_of_rows_responsible_for, cuda_device,
+               rank_starting_row, submatrix_rows, cuda_device,
                threads_per_block);
 
     // The pivot lives at matrix[iter * matrix_size + iter]
     // We need to identify which process owns the pivot row and broadcast the
     // pivot row to all processes, then perform the elimination step on the
     // submatrices
-    int pivot_owner_rank = iter / number_of_rows_responsible_for;
-    int local_pivot_row_index = iter % number_of_rows_responsible_for;
+    int pivot_owner_rank = iter / submatrix_rows;
+    int local_pivot_row_index = iter % submatrix_rows;
     if (rank == pivot_owner_rank) {
       memcpy(pivot_row, &submatrix[local_pivot_row_index * matrix_size],
              matrix_size * sizeof(double));
@@ -429,26 +442,24 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
     MPI_Bcast(pivot_row, matrix_size, MPI_DOUBLE, pivot_owner_rank,
               MPI_COMM_WORLD);
 
-    eliminate_submatrix(submatrix, pivot_row, matrix_size,
-                        number_of_rows_responsible_for, iter, cuda_device,
-                        threads_per_block, rank);
+    eliminate_submatrix(submatrix, pivot_row, matrix_size, submatrix_rows, iter,
+                        cuda_device, threads_per_block, rank);
 
-#ifdef DEBUG
-    double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
-    MPI_Gather(submatrix, number_of_rows_responsible_for * matrix_size,
-               MPI_DOUBLE, full_matrix,
-               number_of_rows_responsible_for * matrix_size, MPI_DOUBLE, 0,
-               MPI_COMM_WORLD);
+    DEBUG({
+      double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
+      MPI_Gather(submatrix, submatrix_rows * matrix_size, MPI_DOUBLE,
+                 full_matrix, submatrix_rows * matrix_size, MPI_DOUBLE, 0,
+                 MPI_COMM_WORLD);
 
-    char output_file[255];
-    sprintf(output_file, "matrix_step_%d.mat", iter + 1);
+      char output_file[255];
+      sprintf(output_file, "matrix_step_%d.mat", iter + 1);
 
-    if (rank == 0) {
-      FILE *file = fopen(output_file, "wb");
-      fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
-      fclose(file);
-    }
-#endif
+      if (rank == 0) {
+        FILE *file = fopen(output_file, "wb");
+        fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
+        fclose(file);
+      }
+    })
   }
 
   pivot_row_free(pivot_row);
