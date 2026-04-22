@@ -25,9 +25,9 @@ int main(int argc, char **argv) {
     }
 
     // Compute offset to last row
-    off_t offset = (off_t)(n - 1) * n * sizeof(double);
+    off_t offset =  -n * sizeof(double);
 
-    if (lseek(fd, offset, SEEK_SET) == (off_t)-1) {
+    if (lseek(fd, offset, SEEK_END) == (off_t)-1) {
         perror("lseek failed");
         close(fd);
         return 1;

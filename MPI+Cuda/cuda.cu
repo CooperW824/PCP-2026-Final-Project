@@ -100,14 +100,21 @@ void pivot_row_free(double *pivot_row) { cudaFree(pivot_row); }
 
 // find max with striding
 __global__ void find_pivot(double *submatrix, int num_cols, int submatrix_rows,
-                           int iteration_num, double *max_pivot, int *max_row) {
+                           int iteration_num, double *max_pivot, int *max_row,
+                           int current_rank) {
   extern __shared__ double pivot_values[];
   int *pivot_indexes = (int *)&pivot_values[blockDim.x];
 
   double local_max = 0.0;
   int local_idx = iteration_num;
 
-  for (int j = iteration_num + threadIdx.x; j < submatrix_rows;
+  int rank_starting_row = submatrix_rows * current_rank;
+
+  int local_iter_start = (iteration_num >= rank_starting_row)
+                             ? (iteration_num - rank_starting_row)
+                             : 0;
+
+  for (int j = local_iter_start + threadIdx.x; j < submatrix_rows;
        j += blockDim.x) {
     double val = fabs(submatrix[j * num_cols + iteration_num]);
     if (val > local_max) {
@@ -160,8 +167,8 @@ void find_submatrix_max_pivot(double *submatrix, size_t matrix_size,
   cudaMemPrefetchAsync(max_row, sizeof(int), cuda_device, 0);
 
   find_pivot<<<1, threads_per_block, shared_mem>>>(
-      submatrix, matrix_size, submatrix_rows, iteration_num, max_pivot,
-      max_row);
+      submatrix, matrix_size, submatrix_rows, iteration_num, max_pivot, max_row,
+      current_rank);
 
   cudaDeviceSynchronize();
 }
