@@ -171,6 +171,8 @@ void find_submatrix_max_pivot(double *submatrix, size_t matrix_size,
       current_rank);
 
   cudaDeviceSynchronize();
+
+  *max_row += current_rank * submatrix_rows;
 }
 
 /**

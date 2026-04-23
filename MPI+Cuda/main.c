@@ -199,8 +199,8 @@ int main(int argc, char **argv) {
     printf("Ranks: %d, Current Rank: %d, Matrix Size: %d, threads_per_block: "
            "%d, submatrix rows: "
            "%d, cuda_device %d \n",
-           world_comm_size, rank, matrix_size, threads_per_block, submatrix_rows,
-           cuda_device);
+           world_comm_size, rank, matrix_size, threads_per_block,
+           submatrix_rows, cuda_device);
   })
 
   double *submatrix;
@@ -306,6 +306,9 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
                            current_iter_num, pivot, pivot_row_index,
                            cuda_device, threads_per_block, rank);
 
+  DEBUG(printf("Rank: %d, Pivot: %lf, Pivot Row Index: %d\n", rank, *pivot,
+               *pivot_row_index));
+
   // So then now we have the pivots and the row_index from each submatrix
 
   // So then we create an array of candidates from each submatrix
@@ -318,10 +321,20 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
   MPI_Gather(pivot, 1, MPI_DOUBLE, global_pivot_candidates, 1, MPI_DOUBLE,
              rank_owning_pivot_row, MPI_COMM_WORLD);
 
-  MPI_Gather(pivot_row_index, 1, MPI_INT, pivot_candidates_indicies,
-             world_comm_size, MPI_INT, rank_owning_pivot_row, MPI_COMM_WORLD);
+  MPI_Gather(pivot_row_index, 1, MPI_INT, pivot_candidates_indicies, 1, MPI_INT,
+             rank_owning_pivot_row, MPI_COMM_WORLD);
 
-  int best_pivot = -1;
+  DEBUG({
+    if (rank == rank_owning_pivot_row) {
+      printf("Iter: %d, Rank: %d, global_pivot_candidates: {%lf, %lf}, "
+             "pivot_candidates_indicies: {%d, %d}\n",
+             current_iter_num, rank, global_pivot_candidates[0],
+             global_pivot_candidates[1], pivot_candidates_indicies[0],
+             pivot_candidates_indicies[1]);
+    }
+  })
+
+  int best_pivot_row = -1;
   int rows_to_swap[2] = {-1, -1};
   if (rank == rank_owning_pivot_row) {
     double max_pivot_value = -1.0;
@@ -329,28 +342,37 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
     for (int i = 0; i < matrix_size; i++) {
       if (global_pivot_candidates[i] > max_pivot_value) {
         max_pivot_value = global_pivot_candidates[i];
-        best_pivot = i;
+        best_pivot_row = pivot_candidates_indicies[i];
       }
     }
 
-    if (best_pivot >= rank_starting_row &&
-        best_pivot < rank_starting_row + submatrix_rows) {
+    DEBUG(printf("Iter: %d, Rank: %d, best_pivot: %d, max_pivot_value: %lf\n",
+                 current_iter_num, rank, best_pivot_row, max_pivot_value);)
+
+    if (best_pivot_row >= rank_starting_row &&
+        best_pivot_row < rank_starting_row + submatrix_rows) {
       // The best pivot row is in the same rank, so we can just swap locally
-      int local_best_pivot_index = best_pivot - rank_starting_row;
+      int local_best_pivot_index = best_pivot_row - rank_starting_row;
       if (local_best_pivot_index != local_pivot_row_index) {
         // Swap the local pivot row with the best pivot row in memory
         memswap(&submatrix[local_best_pivot_index * matrix_size],
                 &submatrix[local_pivot_row_index * matrix_size],
                 matrix_size * sizeof(double));
       }
-    } else if (best_pivot != rank_owning_pivot_row) {
+    } else if (best_pivot_row != rank_owning_pivot_row) {
       // The best pivot row is in a different rank, so we need to swap
       // across ranks. We will send our current pivot row to the best pivot's
       // owner and receive the best pivot row from them.
       rows_to_swap[0] = local_pivot_row_index;
-      rows_to_swap[1] = best_pivot;
+      rows_to_swap[1] = best_pivot_row;
     }
   }
+
+  DEBUG({
+    if (rank == rank_owning_pivot_row) {
+      printf("Rows to Swap: {%d, %d} \n", rows_to_swap[0], rows_to_swap[1]);
+    }
+  })
 
   // 3. Broadcast the rows to swap information to all ranks so they can perform
   // the necessary swaps
@@ -364,8 +386,8 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
     return;
   }
 
-  best_pivot = rows_to_swap[1];
-  int best_pivot_owner_rank = best_pivot / submatrix_rows;
+  best_pivot_row = rows_to_swap[1];
+  int best_pivot_owner_rank = best_pivot_row / submatrix_rows;
 
   // 4. If a cross-rank swap is needed, perform the necessary communication and
   // swapping
@@ -389,7 +411,7 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
               &requests[1]);
   } else if (rank == best_pivot_owner_rank) {
     // Send the best pivot row to the current pivot's owner
-    int local_best_pivot_index = best_pivot - rank_starting_row;
+    int local_best_pivot_index = best_pivot_row - rank_starting_row;
     MPI_Isend(&submatrix[local_best_pivot_index * matrix_size], matrix_size,
               MPI_DOUBLE, rank_owning_pivot_row, 1, MPI_COMM_WORLD,
               &requests[0]);
