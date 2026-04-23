@@ -1,11 +1,12 @@
 /**
  * @file MPI-Parallel-IO/main.c
  * @author Cooper Werner & Xenia Khusid (wernec6, khusix)@rpi.edu
- * @brief Performs Gaussian elimination on a square matrix read from a file,
- * using MPI for parallelization. The matrix is distributed across processes,
- * and the pivoting and elimination steps are performed in parallel. The final
- * result is gathered and written back to a file. File I/O is done serially by
- * rank 0, and the matrix is distributed to other ranks for processing.
+ * @brief Computed the upper triangular matrix, U, on a square matrix read from
+ * a file, using MPI for parallelization. The matrix is distributed across
+ * processes, and the pivoting and elimination steps are performed in parallel.
+ * The final result is gathered and written back to a file. File I/O is done
+ * serially by rank 0, and the matrix is distributed to other ranks for
+ * processing.
  * @version 0.1
  * @date 2026-04-14
  *
