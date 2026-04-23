@@ -126,13 +126,12 @@ int main(int argc, char **argv) {
 
   matrix_read_start = getticks();
 
-  int number_of_rows_responsible_for = matrix_size / world_comm_size;
-  int rank_starting_row = rank * number_of_rows_responsible_for;
+  int submatrix_rows = matrix_size / world_comm_size;
+  int rank_starting_row = rank * submatrix_rows;
 
   // Submatrix stores pointers to rows of the original matrix that this process
   // is responsible for
-  double *submatrix =
-      malloc(number_of_rows_responsible_for * matrix_size * sizeof(double));
+  double *submatrix = malloc(submatrix_rows * matrix_size * sizeof(double));
 
   if (submatrix == NULL) {
     fprintf(stderr, "Memory allocation failed\n");
@@ -145,11 +144,9 @@ int main(int argc, char **argv) {
   MPI_File_open(MPI_COMM_WORLD, input_file, MPI_MODE_RDONLY, MPI_INFO_NULL,
                 &input_matrix_file);
 
-  MPI_File_read_at(input_matrix_file,
-                   rank * number_of_rows_responsible_for * matrix_size *
-                       sizeof(double),
-                   submatrix, number_of_rows_responsible_for * matrix_size,
-                   MPI_DOUBLE, MPI_STATUS_IGNORE);
+  MPI_File_read_at(
+      input_matrix_file, rank * submatrix_rows * matrix_size * sizeof(double),
+      submatrix, submatrix_rows * matrix_size, MPI_DOUBLE, MPI_STATUS_IGNORE);
 
   MPI_File_close(&input_matrix_file);
 
@@ -164,7 +161,7 @@ int main(int argc, char **argv) {
   gaussian_elimination_start = getticks();
 
   gaussian_elimination(submatrix, matrix_size, rank, world_comm_size,
-                       rank_starting_row, number_of_rows_responsible_for);
+                       rank_starting_row, submatrix_rows);
 
   gaussian_elimination_end = getticks();
 
@@ -182,11 +179,9 @@ int main(int argc, char **argv) {
   MPI_File_open(MPI_COMM_WORLD, output_file, MPI_MODE_CREATE | MPI_MODE_WRONLY,
                 MPI_INFO_NULL, &output_matrix_file);
 
-  MPI_File_write_at(output_matrix_file,
-                    rank * number_of_rows_responsible_for * matrix_size *
-                        sizeof(double),
-                    submatrix, number_of_rows_responsible_for * matrix_size,
-                    MPI_DOUBLE, MPI_STATUS_IGNORE);
+  MPI_File_write_at(
+      output_matrix_file, rank * submatrix_rows * matrix_size * sizeof(double),
+      submatrix, submatrix_rows * matrix_size, MPI_DOUBLE, MPI_STATUS_IGNORE);
 
   MPI_File_close(&output_matrix_file);
 
