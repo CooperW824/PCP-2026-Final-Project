@@ -339,7 +339,7 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
   if (rank == rank_owning_pivot_row) {
     double max_pivot_value = -1.0;
     // Argmax over the global pivot candidates to find the best pivot row
-    for (int i = 0; i < matrix_size; i++) {
+    for (int i = 0; i < world_comm_size; i++) {
       if (global_pivot_candidates[i] > max_pivot_value) {
         max_pivot_value = global_pivot_candidates[i];
         best_pivot_row = pivot_candidates_indicies[i];
