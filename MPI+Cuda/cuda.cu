@@ -14,6 +14,8 @@ bool pivot_row_alloc(double **pivot_row, size_t matrix_size);
 void pivot_data_free(double *pivot, int *row);
 void submatrix_free(double *submatrix);
 void pivot_row_free(double *pivot_row);
+void move_to_CPU(double *ptr, size_t size);
+void move_to_GPU(double *ptr, size_t size, uint8_t device);
 
 /**
  * @brief Finds the max pivot value and the row that contains that pivot value
@@ -98,6 +100,16 @@ void pivot_data_free(double *pivot, int *row) {
 void submatrix_free(double *submatrix) { cudaFree(submatrix); }
 void pivot_row_free(double *pivot_row) { cudaFree(pivot_row); }
 
+void move_to_CPU(double *ptr, size_t size) {
+  cudaMemPrefetchAsync(ptr, size, cudaCpuDeviceId, 0);
+  cudaDeviceSynchronize();
+}
+
+void move_to_GPU(double *ptr, size_t size, uint8_t device) {
+  cudaMemPrefetchAsync(ptr, size, device, 0);
+  cudaDeviceSynchronize();
+}
+
 // find max with striding
 __global__ void find_pivot(double *submatrix, int num_cols, int submatrix_rows,
                            int iteration_num, double *max_pivot, int *max_row,
@@ -170,6 +182,11 @@ void find_submatrix_max_pivot(double *submatrix, size_t matrix_size,
       submatrix, matrix_size, submatrix_rows, iteration_num, max_pivot, max_row,
       current_rank);
 
+  cudaDeviceSynchronize();
+
+  // Force migration of results back to CPU before reading
+  cudaMemPrefetchAsync(max_pivot, sizeof(double), cudaCpuDeviceId, 0);
+  cudaMemPrefetchAsync(max_row, sizeof(int), cudaCpuDeviceId, 0);
   cudaDeviceSynchronize();
 
   *max_row += current_rank * submatrix_rows;
@@ -257,6 +274,8 @@ void eliminate_submatrix(double *submatrix, double *pivot_row, size_t num_cols,
   cudaMemPrefetchAsync(submatrix, num_cols * submatrix_rows * sizeof(double),
                        cuda_device, 0);
   cudaMemPrefetchAsync(pivot_row, num_cols * sizeof(double), cuda_device, 0);
+
+  cudaDeviceSynchronize();
 
   int rank_owning_pivot = elim_iteration / submatrix_rows;
 

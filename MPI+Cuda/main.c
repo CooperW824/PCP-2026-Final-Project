@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef uint64_t ticks;
 
@@ -111,7 +112,8 @@ extern bool pivot_row_alloc(double **pivot_row, size_t matrix_size);
 extern void pivot_data_free(double *pivot, int *row);
 extern void submatrix_free(double *submatrix);
 extern void pivot_row_free(double *pivot_row);
-
+extern void move_to_CPU(double *ptr, size_t size);
+extern void move_to_GPU(double *ptr, size_t size, uint8_t device);
 /**
  * @brief Finds the max pivot value and the row that contains that pivot value
  * for the local submatrix.
@@ -311,12 +313,33 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
   // So then now we have the pivots and the row_index from each submatrix
 
+  if (rank == 0) {
+    printf("iter %d: allocating candidate arrays\n", current_iter_num);
+    fflush(stdout);
+  }
   // So then we create an array of candidates from each submatrix
   double *global_pivot_candidates = malloc(world_comm_size * sizeof(double));
   int *pivot_candidates_indicies = malloc(world_comm_size * sizeof(int));
 
+  if (global_pivot_candidates == NULL) {
+    perror("Alloc Pivot Candidates Array failed");
+    MPI_Finalize();
+    exit(EXIT_FAILURE);
+  }
+
+  if (pivot_candidates_indicies == NULL) {
+    perror("Alloc Pivot Candidates Indices Array failed");
+    MPI_Finalize();
+    exit(EXIT_FAILURE);
+  }
+
   // 2. Use MPI to gather the pivot candidates from all ranks and determine the
   // global pivot row
+
+  if (rank == 0) {
+    printf("iter %d: gathering candidates\n", current_iter_num);
+    fflush(stdout);
+  }
 
   MPI_Gather(pivot, 1, MPI_DOUBLE, global_pivot_candidates, 1, MPI_DOUBLE,
              rank_owning_pivot_row, MPI_COMM_WORLD);
@@ -326,16 +349,25 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
   DEBUG({
     if (rank == rank_owning_pivot_row) {
-      printf("Iter: %d, Rank: %d, global_pivot_candidates: {%lf, %lf}, "
-             "pivot_candidates_indicies: {%d, %d}\n",
-             current_iter_num, rank, global_pivot_candidates[0],
-             global_pivot_candidates[1], pivot_candidates_indicies[0],
-             pivot_candidates_indicies[1]);
+      printf(
+          "Iter: %d, Rank: %d, global_pivot_candidates: {%lf, %lf, %lf, %lf}, "
+          "pivot_candidates_indicies: {%d, %d, %d, %d}\n",
+          current_iter_num, rank, global_pivot_candidates[0],
+          global_pivot_candidates[1], global_pivot_candidates[2],
+          global_pivot_candidates[3], pivot_candidates_indicies[0],
+          pivot_candidates_indicies[1], pivot_candidates_indicies[2],
+          pivot_candidates_indicies[3]);
     }
   })
 
   int best_pivot_row = -1;
   int rows_to_swap[2] = {-1, -1};
+
+  if (rank == 0) {
+    printf("iter %d: Argmax\n", current_iter_num);
+    fflush(stdout);
+  }
+
   if (rank == rank_owning_pivot_row) {
     double max_pivot_value = -1.0;
     // Argmax over the global pivot candidates to find the best pivot row
@@ -349,21 +381,28 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
     DEBUG(printf("Iter: %d, Rank: %d, best_pivot: %d, max_pivot_value: %lf\n",
                  current_iter_num, rank, best_pivot_row, max_pivot_value);)
 
+    int best_pivot_owner_rank = best_pivot_row / submatrix_rows;
+
     if (best_pivot_row >= rank_starting_row &&
         best_pivot_row < rank_starting_row + submatrix_rows) {
       // The best pivot row is in the same rank, so we can just swap locally
       int local_best_pivot_index = best_pivot_row - rank_starting_row;
       if (local_best_pivot_index != local_pivot_row_index) {
         // Swap the local pivot row with the best pivot row in memory
+        printf("iter %d: memswap in the current rank\n", current_iter_num);
+        fflush(stdout);
+        move_to_CPU(submatrix, submatrix_rows * matrix_size * sizeof(double));
         memswap(&submatrix[local_best_pivot_index * matrix_size],
                 &submatrix[local_pivot_row_index * matrix_size],
                 matrix_size * sizeof(double));
+        move_to_GPU(submatrix, submatrix_rows * matrix_size * sizeof(double),
+                    cuda_device);
       }
-    } else if (best_pivot_row != rank_owning_pivot_row) {
+    } else if (best_pivot_owner_rank != rank_owning_pivot_row) {
       // The best pivot row is in a different rank, so we need to swap
       // across ranks. We will send our current pivot row to the best pivot's
       // owner and receive the best pivot row from them.
-      rows_to_swap[0] = local_pivot_row_index;
+      rows_to_swap[0] = current_iter_num;
       rows_to_swap[1] = best_pivot_row;
     }
   }
@@ -391,40 +430,53 @@ void pivot_rows(double *submatrix, int matrix_size, int rank,
 
   // 4. If a cross-rank swap is needed, perform the necessary communication and
   // swapping
-  MPI_Request requests[2];
-  MPI_Status statuses[2];
 
   // 4b. Setting requests to MPI_REQUEST_NULL for ranks that are not involved in
   // the communication to avoid potential issues with uninitialized requests
-  requests[0] = MPI_REQUEST_NULL;
-  requests[1] = MPI_REQUEST_NULL;
 
-  if (rank == rank_owning_pivot_row) {
-    // Send our current pivot row to the best pivot's owner
-    MPI_Isend(&submatrix[local_pivot_row_index * matrix_size], matrix_size,
-              MPI_DOUBLE, best_pivot_owner_rank, 0, MPI_COMM_WORLD,
-              &requests[0]);
+  // Having this block here is ok since the rows need to be transferred before
+  // computation can continue.
 
-    // Receive the best pivot row from the best pivot's owner
-    MPI_Irecv(&submatrix[local_pivot_row_index * matrix_size], matrix_size,
-              MPI_DOUBLE, best_pivot_owner_rank, 1, MPI_COMM_WORLD,
-              &requests[1]);
-  } else if (rank == best_pivot_owner_rank) {
-    // Send the best pivot row to the current pivot's owner
-    int local_best_pivot_index = best_pivot_row - rank_starting_row;
-    MPI_Isend(&submatrix[local_best_pivot_index * matrix_size], matrix_size,
-              MPI_DOUBLE, rank_owning_pivot_row, 1, MPI_COMM_WORLD,
-              &requests[0]);
+  double *row_buf = malloc(matrix_size * sizeof(double));
 
-    // Receive the current pivot row from the current pivot's owner
-    MPI_Irecv(&submatrix[local_best_pivot_index * matrix_size], matrix_size,
-              MPI_DOUBLE, rank_owning_pivot_row, 0, MPI_COMM_WORLD,
-              &requests[1]);
+  if (row_buf == NULL) {
+    perror("Row transfer buffer alloc failed");
+    MPI_Finalize();
+    exit(EXIT_FAILURE);
   }
 
-  // Wait for the non-blocking communication to complete
-  MPI_Waitall(2, requests, statuses);
+  if (rank == rank_owning_pivot_row) {
+    move_to_CPU(submatrix, submatrix_rows * matrix_size * sizeof(double));
 
+    memcpy(row_buf, &submatrix[local_pivot_row_index * matrix_size],
+           matrix_size * sizeof(double));
+    MPI_Sendrecv(row_buf, matrix_size, MPI_DOUBLE, best_pivot_owner_rank, 0,
+                 row_buf, matrix_size, MPI_DOUBLE, best_pivot_owner_rank, 1,
+                 MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    memcpy(&submatrix[local_pivot_row_index * matrix_size], row_buf,
+           matrix_size * sizeof(double));
+
+    move_to_GPU(submatrix, submatrix_rows * matrix_size * sizeof(double),
+                cuda_device);
+
+  } else if (rank == best_pivot_owner_rank) {
+    int local_best_pivot_index = best_pivot_row - rank_starting_row;
+
+    move_to_CPU(submatrix, submatrix_rows * matrix_size * sizeof(double));
+
+    memcpy(row_buf, &submatrix[local_best_pivot_index * matrix_size],
+           matrix_size * sizeof(double));
+    MPI_Sendrecv(row_buf, matrix_size, MPI_DOUBLE, rank_owning_pivot_row, 1,
+                 row_buf, matrix_size, MPI_DOUBLE, rank_owning_pivot_row, 0,
+                 MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+    memcpy(&submatrix[local_best_pivot_index * matrix_size], row_buf,
+           matrix_size * sizeof(double));
+
+    move_to_GPU(submatrix, submatrix_rows * matrix_size * sizeof(double),
+                cuda_device);
+  }
+
+  free(row_buf);
   free(global_pivot_candidates);
   free(pivot_candidates_indicies);
   pivot_data_free(pivot, pivot_row_index);
@@ -442,46 +494,58 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
   if (!pivot_row_alloc(&pivot_row, matrix_size)) {
     MPI_Finalize();
     exit(EXIT_FAILURE);
-  };
+  }
 
   for (int iter = 0; iter < matrix_size; iter++) {
+    // Ensure submatrix is GPU-resident for the pivot finding kernel
+    if (rank == 0) {
+      printf("iter %d: calling pivot_rows\n", iter);
+      fflush(stdout);
+    }
+
     pivot_rows(submatrix, matrix_size, rank, world_comm_size, iter,
                rank_starting_row, submatrix_rows, cuda_device,
                threads_per_block);
 
-    // The pivot lives at matrix[iter * matrix_size + iter]
-    // We need to identify which process owns the pivot row and broadcast the
-    // pivot row to all processes, then perform the elimination step on the
-    // submatrices
-    int pivot_owner_rank = iter / submatrix_rows;
-    int local_pivot_row_index = iter % submatrix_rows;
-    if (rank == pivot_owner_rank) {
-      memcpy(pivot_row, &submatrix[local_pivot_row_index * matrix_size],
-             matrix_size * sizeof(double));
+    if (rank == 0) {
+      printf("iter %d: pivot_rows done\n", iter);
+      fflush(stdout);
     }
 
-    // Broadcast the normalized pivot row to all processes
+    int pivot_owner_rank = iter / submatrix_rows;
+    int local_pivot_row_index = iter % submatrix_rows;
+
+    if (rank == pivot_owner_rank) {
+      // Only the owner needs to copy from submatrix into pivot_row
+      move_to_CPU(submatrix, submatrix_rows * matrix_size * sizeof(double));
+      move_to_CPU(pivot_row, matrix_size * sizeof(double));
+      memcpy(pivot_row, &submatrix[local_pivot_row_index * matrix_size],
+             matrix_size * sizeof(double));
+    } else {
+      // Non-owners just need pivot_row CPU-accessible to receive the Bcast
+      move_to_CPU(pivot_row, matrix_size * sizeof(double));
+    }
+
+    if (rank == 0) {
+      printf("iter %d: calling bcast\n", iter);
+      fflush(stdout);
+    }
     MPI_Bcast(pivot_row, matrix_size, MPI_DOUBLE, pivot_owner_rank,
               MPI_COMM_WORLD);
 
+    // Move pivot_row back to GPU before elimination kernel
+    move_to_GPU(pivot_row, matrix_size * sizeof(double), cuda_device);
+    // eliminate_submatrix handles prefetching submatrix internally
+    if (rank == 0) {
+      printf("iter %d: calling eliminate\n", iter);
+      fflush(stdout);
+    }
     eliminate_submatrix(submatrix, pivot_row, matrix_size, submatrix_rows, iter,
                         cuda_device, threads_per_block, rank);
-
-    DEBUG({
-      double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
-      MPI_Gather(submatrix, submatrix_rows * matrix_size, MPI_DOUBLE,
-                 full_matrix, submatrix_rows * matrix_size, MPI_DOUBLE, 0,
-                 MPI_COMM_WORLD);
-
-      char output_file[255];
-      sprintf(output_file, "matrix_step_%d.mat", iter + 1);
-
-      if (rank == 0) {
-        FILE *file = fopen(output_file, "wb");
-        fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
-        fclose(file);
-      }
-    })
+    if (rank == 0) {
+      printf("iter %d: done\n", iter);
+      fflush(stdout);
+    }
   }
 
   pivot_row_free(pivot_row);
