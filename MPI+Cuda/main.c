@@ -507,10 +507,6 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
                rank_starting_row, submatrix_rows, cuda_device,
                threads_per_block);
 
-    if (rank == 0) {
-      printf("iter %d: pivot_rows done\n", iter);
-      fflush(stdout);
-    }
 
     int pivot_owner_rank = iter / submatrix_rows;
     int local_pivot_row_index = iter % submatrix_rows;
@@ -526,26 +522,39 @@ void gaussian_elimination(double *submatrix, int matrix_size, int rank,
       move_to_CPU(pivot_row, matrix_size * sizeof(double));
     }
 
-    if (rank == 0) {
-      printf("iter %d: calling bcast\n", iter);
-      fflush(stdout);
-    }
+   
     MPI_Bcast(pivot_row, matrix_size, MPI_DOUBLE, pivot_owner_rank,
               MPI_COMM_WORLD);
 
     // Move pivot_row back to GPU before elimination kernel
     move_to_GPU(pivot_row, matrix_size * sizeof(double), cuda_device);
     // eliminate_submatrix handles prefetching submatrix internally
-    if (rank == 0) {
-      printf("iter %d: calling eliminate\n", iter);
-      fflush(stdout);
-    }
+ 
     eliminate_submatrix(submatrix, pivot_row, matrix_size, submatrix_rows, iter,
                         cuda_device, threads_per_block, rank);
-    if (rank == 0) {
-      printf("iter %d: done\n", iter);
-      fflush(stdout);
-    }
+   
+
+    DEBUG({
+      double *full_matrix = malloc(matrix_size * matrix_size * sizeof(double));
+      MPI_Gather(submatrix, submatrix_rows * matrix_size, MPI_DOUBLE,
+                 full_matrix, submatrix_rows * matrix_size, MPI_DOUBLE, 0,
+                 MPI_COMM_WORLD);
+      char output_file[255];
+      sprintf(output_file, "matrix_step_%d.mat", iter + 1);
+      if (rank == 0) {
+        FILE *file = fopen(output_file, "wb");
+        fwrite(full_matrix, sizeof(double), matrix_size * matrix_size, file);
+        fclose(file);
+
+        // Delete the matrix file from 5 iterations ago
+        if (iter >= 5) {
+          char old_file[255];
+          sprintf(old_file, "matrix_step_%d.mat", iter - 4);
+          remove(old_file);
+        }
+      }
+      free(full_matrix);
+    })
   }
 
   pivot_row_free(pivot_row);
