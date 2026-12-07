@@ -19,10 +19,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 typedef uint64_t ticks;
 
-#define POWER9
+// #define POWER9
 #define EPSILON 1e-8
 #define DEVICES_PER_NODE 6
 
@@ -49,8 +50,13 @@ static __inline__ ticks getticks(void) {
   return (((unsigned long long)tbu0) << 32) | tbl;
 }
 #else
-#define TICKS_PER_SECOND 1
-ticks getticks(void) { return 0; }
+// Clock Monotonic timing function and macros for performance measurement
+#define TICKS_PER_SECOND 1e9
+static __inline__ ticks getticks(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (ticks)ts.tv_sec * TICKS_PER_SECOND + ts.tv_nsec;
+}
 #endif
 
 /**

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <time.h>
 
 typedef uint64_t ticks;
 
@@ -14,12 +15,14 @@ typedef uint64_t ticks;
 #define DEBUG(statement)
 #endif
 
-#define POWER9
+// #define POWER9
+#define EPSILON 1e-8
 
 #ifdef POWER9
-
+// POWER9 specific timing function and macros for performance measurement
 #define TICKS_PER_SECOND 250000000.0
 
+// POWER9 specific function to read the time base register for timing purposes
 static __inline__ ticks getticks(void) {
   unsigned int tbl, tbu0, tbu1;
 
@@ -31,14 +34,16 @@ static __inline__ ticks getticks(void) {
 
   return (((unsigned long long)tbu0) << 32) | tbl;
 }
-
 #else
-
-#define TICKS_PER_SECOND 1
-
-static __inline__ ticks getticks(void) { return 0; }
-
+// Clock Monotonic timing function and macros for performance measurement
+#define TICKS_PER_SECOND 1e9
+static __inline__ ticks getticks(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (ticks)ts.tv_sec * TICKS_PER_SECOND + ts.tv_nsec;
+}
 #endif
+
 
 void print_matrix(double **A, int n) {
   for (int i = 0; i < n; i++) {
