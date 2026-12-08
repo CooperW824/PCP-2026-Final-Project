@@ -1,7 +1,5 @@
 #! /bin/bash 
 
-module load xl_r spectrum-mpi
-
 # Weak Scaling Experiments
 for i in {1..6}; do
 	mat_size=$((i+9))
